@@ -35,6 +35,10 @@ System Architecture v1*, plus the multi-source demo described in
   vault; a GitHub recipe is included ([docs/sync.md](docs/sync.md)).
 - **Phone upload.** A page for sending files from a phone on the same
   network, paired with a one-time code ([docs/upload.md](docs/upload.md)).
+- **Web console and macOS app.** The same home in a browser or a native
+  window: overview, timeline, metric charts with baselines, money, labs, the
+  review queue, files, search and the audit log
+  ([docs/apps.md](docs/apps.md)).
 - **Derived data.** Daily aggregates, 28-day personal baselines and z-scores,
   sleep sessions, workouts, notable deviations on a timeline, device and
   activity entities with links, and full-text search.
@@ -112,6 +116,26 @@ To try it without real data, generate a synthetic export (fake, deterministic):
 Back up `~/.mirrorself/vault.key`. Without it the vault and index cannot be
 decrypted. Set `MIRRORSELF_HOME` or pass `--home` to use another directory.
 
+## See it: web console and macOS app
+
+`mirrorself serve` also serves a web console at <http://127.0.0.1:12500/>.
+Sign in with the token in `~/.mirrorself/api.token`
+(`pbcopy < ~/.mirrorself/api.token`).
+
+On a Mac, build the native app; it starts `mirrorself serve` for the home you
+open (File → Open Home…) and stops it when you quit:
+
+```bash
+apps/macos/build.sh
+```
+
+```bash
+open apps/macos/build/MirrorSelf.app
+```
+
+Both read through the REST API, so their reads appear in the audit log. See
+[docs/apps.md](docs/apps.md).
+
 ## Connect an agent (local MCP)
 
 Claude Code:
@@ -155,6 +179,7 @@ block is 12500–12599) and exits if the port is taken. Send the token from
 | `GET /v1/items?from&to&types&status&located_only&include_text` | Files and generic records with metadata |
 | `POST /v1/upload?name=…` | Store one file (raw request body); see docs/upload.md |
 | `GET /upload` | The phone upload page |
+| `GET /` | The web console (static; signs in with the API token) |
 | `POST /v1/query/sql` | Read-only SQL over `v_*` views |
 | `GET /v1/audit` | Access log |
 | `GET /v1/raw/{id}` | The original file |
@@ -203,8 +228,8 @@ with no wrong value skipping the queue. Re-run it with
 ## Not yet
 
 The iOS app and sync (M3), remote MCP with OAuth 2.1 grants, scopes and
-redaction (M4), device mode (M5), Android and Huawei import (M6), a web
-console for the review queue, LLM extraction providers for lab reports,
+redaction (M4), device mode (M5), Android and Huawei import (M6), LLM
+extraction providers for lab reports,
 cloud storage adapters, FHIR and Parquet export, and vector search.
 Uploaded files (`import auto`, the phone upload page) become items; a
 checkup report needs `import report` to become lab values.
@@ -219,8 +244,9 @@ handle ordinary files, not every variant.
 ```text
 crates/core     schema, vault, storage, source registry, importers, pipeline,
                 scheduled sync, model enrichment, OCR model providers, QueryService
-crates/server   REST API (axum), upload page and MCP server (stdio)
+crates/server   REST API (axum), upload page, web console and MCP server (stdio)
 crates/cli      the mirrorself binary
+apps/macos      the macOS app (SwiftUI; build.sh makes MirrorSelf.app)
 fixtures/       synthetic fixtures used by the tests, one folder per source
                 (checkup reports: fixtures/reports)
 docs/           the demo plan and one guide per source and feature
