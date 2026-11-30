@@ -2,7 +2,8 @@
 //!
 //! The phone upload routes (`/upload`, `/v1/pair`, `/v1/upload`; see
 //! [`crate::upload`]) are served here too and, when `server.lan_addr` is set,
-//! alone on a second listener on the local network.
+//! alone on a second listener on the local network. The web console (`/`;
+//! see [`crate::console`]) is served on loopback only.
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -22,7 +23,7 @@ use mirrorself_core::{App, Decision};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::tools;
+use crate::{console, tools};
 use crate::upload::{self, SessionCheck, UploadSettings, UploadState, Uploads};
 
 pub(crate) const ACTOR: &str = "rest";
@@ -70,7 +71,8 @@ impl Hub {
         &self.state.uploads
     }
 
-    /// Everything: the read API (API token only) and the upload routes.
+    /// Everything: the read API (API token only), the upload routes and the
+    /// web console.
     pub fn router(&self) -> Router {
         let state = self.state.clone();
         Router::new()
@@ -97,6 +99,7 @@ impl Hub {
             .route("/v1/health", get(|| async { Json(json!({ "ok": true })) }))
             .with_state(state)
             .merge(upload::routes(self.upload_state(false)))
+            .merge(console::routes())
     }
 
     /// The upload page, pairing and upload only, for `server.lan_addr`. The
@@ -159,6 +162,7 @@ pub async fn serve(app: App, addr: SocketAddr) -> Result<()> {
         None => None,
     };
     eprintln!("mirrorself REST API listening on http://{addr}/v1");
+    eprintln!("web console:                  http://{addr}/  (sign in with the API token)");
     eprintln!("upload page on this computer: http://{addr}/upload");
     if let Some(lan) = lan_addr {
         eprintln!("upload page for your phone:   http://{}/upload", display_addr(lan));

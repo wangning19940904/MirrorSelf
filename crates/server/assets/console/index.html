@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>MirrorSelf</title>
+<link rel="stylesheet" href="/console.css">
+<script src="/console.js" defer></script>
+</head>
+<body>
+<div id="signin" class="signin" hidden>
+  <form id="signin-form" class="signin-card" autocomplete="off">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>MirrorSelf</div>
+    <h1>Sign in to this home</h1>
+    <p>Paste the API token from <code>api.token</code> in your MirrorSelf home. On a Mac:</p>
+    <pre class="cmd">pbcopy &lt; ~/.mirrorself/api.token</pre>
+    <label for="token">API token</label>
+    <input id="token" type="password" spellcheck="false" required>
+    <label class="check"><input id="remember" type="checkbox"> Remember on this browser</label>
+    <p id="signin-error" class="error" role="alert"></p>
+    <button type="submit">Sign in</button>
+    <p class="fine">The token stays in this browser. Every read is written to the home's audit log.</p>
+  </form>
+</div>
+<div id="shell" class="shell" hidden>
+  <nav class="side" aria-label="Sections">
+    <div class="brand"><span class="logo" aria-hidden="true"></span>MirrorSelf</div>
+    <a href="#/overview" data-view="overview">Overview</a>
+    <a href="#/timeline" data-view="timeline">Timeline</a>
+    <a href="#/metrics" data-view="metrics">Metrics</a>
+    <a href="#/money" data-view="money">Money</a>
+    <a href="#/labs" data-view="labs">Labs</a>
+    <a href="#/review" data-view="review">Review <span id="review-badge" class="badge" hidden></span></a>
+    <a href="#/files" data-view="files">Files</a>
+    <a href="#/search" data-view="search">Search</a>
+    <a href="#/audit" data-view="audit">Audit log</a>
+    <div class="side-foot">
+      <button id="signout" type="button" class="link">Sign out</button>
+    </div>
+  </nav>
+  <main id="main" tabindex="-1"></main>
+</div>
+<div id="tip" class="tip" hidden></div>
+</body>
+</html>
