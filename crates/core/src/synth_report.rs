@@ -77,7 +77,8 @@ pub struct ReportSpec {
     pub header: Vec<String>,
     pub columns: Vec<Column>,
     pub pages: Vec<PageSpec>,
-    /// `pdf`, `scan` (image-only PDF) and `photo` (one JPEG per page).
+    /// `pdf`, `scan` (image-only PDF), `photo` (one JPEG per page) and
+    /// `screenshot` (one phone screenshot per page).
     pub outputs: Vec<String>,
     #[serde(default)]
     pub photo: Option<PhotoSpec>,
@@ -102,8 +103,8 @@ impl ReportSpec {
             match o.as_str() {
                 "pdf" => out.push(Variant { file: format!("{}.pdf", self.id), output: o.clone(), pages: all.clone() }),
                 "scan" => out.push(Variant { file: format!("{}.scan.pdf", self.id), output: o.clone(), pages: all.clone() }),
-                "photo" => out.extend(all.iter().map(|p| Variant {
-                    file: format!("{}.photo-p{p}.jpg", self.id),
+                "photo" | "screenshot" => out.extend(all.iter().map(|p| Variant {
+                    file: format!("{}.{o}-p{p}.jpg", self.id),
                     output: o.clone(),
                     pages: vec![*p],
                 })),
@@ -113,13 +114,15 @@ impl ReportSpec {
         out
     }
 
-    /// The rows a variant shows, with their page number in that file.
+    /// The results a variant shows, with their page number in that file. A
+    /// row printed without a value (an app listing a panel whose results it
+    /// does not display) is not a result.
     pub fn expected(&self, v: &Variant) -> Vec<(u32, &RowSpec)> {
         let mut out = Vec::new();
         for (i, spec_page) in v.pages.iter().enumerate() {
             let page = &self.pages[*spec_page as usize - 1];
             for s in &page.sections {
-                out.extend(s.rows.iter().map(|r| (i as u32 + 1, r)));
+                out.extend(s.rows.iter().filter(|r| !r.value.is_empty()).map(|r| (i as u32 + 1, r)));
             }
         }
         out

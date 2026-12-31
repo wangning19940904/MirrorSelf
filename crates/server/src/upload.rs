@@ -6,7 +6,8 @@
 //! session credential that can only upload, expires, and lives in this
 //! process's memory (a restart signs every phone out). Each upload is stored
 //! through [`App::import_auto`] and processed, and every pairing and upload is
-//! written to the audit log.
+//! written to the audit log. A PDF or an image that turns out to be a
+//! checkup report is filed as one by the pipeline; the response says so.
 
 use std::collections::{HashMap, VecDeque};
 use std::net::{IpAddr, SocketAddr};
@@ -651,7 +652,7 @@ fn import(app: &App, name: Option<String>, content: &[u8]) -> anyhow::Result<Val
             .collect(),
         Err(e) => vec![json!({ "processor": "pipeline", "status": "error", "error": format!("{e:#}") })],
     };
-    Ok(json!({
+    let mut out = json!({
         "raw_id": report.raw_id,
         "created": report.created,
         "bytes": report.bytes,
@@ -659,7 +660,16 @@ fn import(app: &App, name: Option<String>, content: &[u8]) -> anyhow::Result<Val
         "kind": report.kind,
         "name": name,
         "errors": errors,
-    }))
+    });
+    // A PDF or an image may have turned out to be a checkup report. The
+    // answer holds a type, a date and counts derived from the file that was
+    // just sent, and no document text.
+    match mirrorself_core::pipeline::report::recognition(app.conn(), &report.raw_id) {
+        Ok(Some(r)) => out["recognition"] = r,
+        Ok(None) => {}
+        Err(e) => eprintln!("warning: could not read what the upload was recognised as: {e:#}"),
+    }
+    Ok(out)
 }
 
 /// The file name from `X-File-Name` (percent-encoded) or `?name=`, reduced to

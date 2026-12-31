@@ -34,7 +34,9 @@ pub struct ImportSpec {
     pub detect: fn(name: Option<&str>, content: &[u8]) -> Option<&'static str>,
     /// Whether `import auto` and uploads may pick this source. False for
     /// formats the bytes cannot prove (a checkup report is just a PDF or a
-    /// photo): only an explicit `import <name>` uses them.
+    /// photo): only an explicit `import <name>` labels an object this way.
+    /// Such a source can still read the generic kinds afterwards and decide
+    /// from the content, as `report` does for uploaded PDFs and images.
     pub auto_detect: bool,
 }
 
@@ -95,6 +97,16 @@ pub struct Source {
     pub post_index: &'static [GlobalStage],
     /// Tables this source owns, emptied by `process --rebuild`.
     pub derived_tables: &'static [&'static str],
+    /// Whether this source's per-object processors run on objects of `kind`
+    /// under this configuration. Objects it turns away have no run at all,
+    /// so the first `process` after the answer changes picks them up.
+    /// [`accept_all`] unless a source's work on some kinds is optional.
+    pub accepts: fn(config: &Config, models: &dyn ModelProvider, kind: &str) -> bool,
+}
+
+/// The default [`Source::accepts`]: every kind its processors list.
+pub fn accept_all(_config: &Config, _models: &dyn ModelProvider, _kind: &str) -> bool {
+    true
 }
 
 impl Source {
@@ -109,6 +121,7 @@ impl Source {
             post_link: &[],
             post_index: &[],
             derived_tables: &[],
+            accepts: accept_all,
         }
     }
 }

@@ -4,7 +4,7 @@
 use std::net::SocketAddr;
 use std::time::Duration;
 
-use mirrorself_core::config::Home;
+use mirrorself_core::config::{Config, Home};
 use mirrorself_core::App;
 use mirrorself_server::rest::Hub;
 use mirrorself_server::upload::UploadSettings;
@@ -38,9 +38,17 @@ impl Server {
 }
 
 async fn start(settings: UploadSettings) -> Server {
+    // No OCR: uploaded PDFs and images stay the files they are.
+    start_with_ocr(settings, "none").await
+}
+
+async fn start_with_ocr(settings: UploadSettings, provider: &str) -> Server {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path().join("home"));
     App::init(&home, "server", None).unwrap();
+    let mut config = Config::load(&home).unwrap();
+    config.ocr.provider = Some(provider.into());
+    config.save(&home).unwrap();
     let app = App::open(home.clone()).unwrap();
     let token = app.api_token().unwrap();
     let hub = Hub::with_settings(app, settings).unwrap();
@@ -186,6 +194,68 @@ async fn bearer_token_upload_recognises_sources_and_reports_duplicates() {
     assert_eq!(r.status, 401);
     assert_eq!(r.body["code"], "pair_required");
     assert_eq!(s.app().raw_list().unwrap()["count"], 2);
+}
+
+/// A screenshot of a clinic app, sent from a paired phone, is stored as the
+/// image it is and filed as a checkup report because of what it shows. The
+/// phone is told a type, a date and counts: nothing it could not work out
+/// from the file it just sent, and none of the document's text.
+#[tokio::test]
+async fn an_uploaded_screenshot_is_recognised_as_a_checkup_report() {
+    let reports = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/reports/acceptance");
+    let s = start_with_ocr(UploadSettings::default(), &format!("recorded:{}", reports.display())).await;
+    let session = paired_session(&s).await;
+    let shot = std::fs::read(reports.join("zh-app-2025.screenshot-p1.jpg")).unwrap();
+
+    let r = upload(s.lan, Some(&session), "Screenshot_2025-08-21.jpg", &shot).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    assert_eq!((r.body["source"].as_str(), r.body["kind"].as_str()), (Some("file"), Some("file_image")));
+    assert_eq!(r.body["errors"], json!([]));
+    let raw_id = r.body["raw_id"].as_str().unwrap().to_string();
+    let recognition = &r.body["recognition"];
+    assert_eq!(
+        (&recognition["recognised"], &recognition["as"], &recognition["issued_at"]),
+        (&json!(true), &json!("checkup_report"), &json!("2025-08-21"))
+    );
+    assert_eq!((&recognition["results"], &recognition["pending_review"], &recognition["rows_without_value"]), (&json!(3), &json!(0), &json!(0)));
+    assert!(!r.text.contains("尿酸") && !r.text.contains("肾功"), "no document text in the answer: {}", r.text);
+
+    // The values are in the index, dated by the report and not by the upload.
+    let app = s.app();
+    let (count, date): (i64, String) = app
+        .conn()
+        .query_row("SELECT count(*), min(local_date) FROM v_labs WHERE raw_id = ?1", [&raw_id], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    assert_eq!((count, date.as_str()), (3, "2025-08-21"));
+    drop(app);
+
+    // The same file again: nothing new, and the same answer.
+    let again = upload(s.lan, Some(&session), "copy.jpg", &shot).await;
+    assert_eq!(again.status, 200, "{}", again.text);
+    assert_eq!(again.body["recognition"], *recognition);
+
+    // An imaging viewer, and a file that is no report at all.
+    let viewer = std::fs::read(reports.join("zh-viewer-2025.screenshot-p1.jpg")).unwrap();
+    let r = upload(s.lan, Some(&session), "xray.jpg", &viewer).await;
+    assert_eq!((r.status, &r.body["recognition"]["as"], &r.body["recognition"]["issued_at"]), (201, &json!("imaging_study"), &json!("2025-04-09")));
+    let r = upload(s.lan, Some(&session), "other.pdf", PDF).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    assert_eq!(r.body["errors"], json!([]), "a file that cannot be read as a report is not a failed upload");
+    assert_eq!(r.body["recognition"], json!({ "recognised": false, "reason": "ocr_failed" }));
+
+    // The page knows how to say all of this.
+    let page = get(s.lan, "/upload", None).await;
+    assert!(page.text.contains("Recognised as a checkup report") && page.text.contains("more to review on the hub"));
+}
+
+/// Without OCR an upload is stored and nothing is said about recognition.
+#[tokio::test]
+async fn without_ocr_an_upload_is_only_stored() {
+    let s = start(UploadSettings::default()).await;
+    let r = upload(s.api, Some(&s.token), "scan.pdf", PDF).await;
+    assert_eq!(r.status, 201, "{}", r.text);
+    assert_eq!((r.body["kind"].as_str(), &r.body["errors"]), (Some("file_pdf"), &json!([])));
+    assert!(r.body.get("recognition").is_none(), "{}", r.text);
 }
 
 #[tokio::test]

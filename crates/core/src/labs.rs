@@ -66,6 +66,9 @@ const fn urine_qualitative(loinc: &'static str, display: &'static str, display_z
 
 const MG_DL_CHOL: f64 = 1.0 / 38.67;
 
+/// The unit of a ratio: reports print none, or a dash.
+pub const RATIO: &str = "{ratio}";
+
 pub const ANALYTES: &[Analyte] = &[
     // Complete blood count.
     a("6690-2", &[], "Leukocytes (WBC)", "白细胞计数", &["白细胞计数", "白细胞", "WBC", "White blood cell count", "White blood cells", "Leukocytes", "WBC count"],
@@ -88,6 +91,30 @@ pub const ANALYTES: &[Analyte] = &[
       "%", &[], (0.0, 100.0)),
     a("736-9", &[], "Lymphocytes %", "淋巴细胞百分比", &["淋巴细胞百分比", "淋巴细胞百分数", "淋巴细胞%", "LYMPH%", "LY%", "Lymphocytes %", "Lymphocytes"],
       "%", &[], (0.0, 100.0)),
+    a("5905-5", &[], "Monocytes %", "单核细胞百分比", &["单核细胞百分比", "单核细胞百分数", "单核细胞比率", "单核细胞%", "MONO%", "Monocytes %"],
+      "%", &[], (0.0, 100.0)),
+    a("713-8", &[], "Eosinophils %", "嗜酸性粒细胞百分比", &["嗜酸性粒细胞百分比", "嗜酸性粒细胞百分数", "嗜酸性粒细胞比率", "嗜酸性粒细胞%", "EO%", "EOS%", "Eosinophils %"],
+      "%", &[], (0.0, 100.0)),
+    a("706-2", &[], "Basophils %", "嗜碱性粒细胞百分比", &["嗜碱性粒细胞百分比", "嗜碱性粒细胞百分数", "嗜碱性粒细胞比率", "嗜碱性粒细胞%", "BASO%", "Basophils %"],
+      "%", &[], (0.0, 100.0)),
+    // Absolute differential counts. `#` is part of the printed name: `NEUT#`
+    // is a count, `NEUT%` a percentage.
+    a("751-8", &[], "Neutrophils #", "中性粒细胞计数", &["中性粒细胞计数", "中性粒细胞数", "中性粒细胞绝对值", "NEUT#", "NE#", "Neutrophils #", "Neutrophil count"],
+      "10*9/L", &[("10*3/uL", 1.0)], (0.0, 100.0)),
+    a("731-0", &[], "Lymphocytes #", "淋巴细胞计数", &["淋巴细胞计数", "淋巴细胞数", "淋巴细胞绝对值", "LYMPH#", "LY#", "Lymphocytes #", "Lymphocyte count"],
+      "10*9/L", &[("10*3/uL", 1.0)], (0.0, 100.0)),
+    a("742-7", &[], "Monocytes #", "单核细胞计数", &["单核细胞计数", "单核细胞数", "单核细胞绝对值", "MONO#", "Monocytes #", "Monocyte count"],
+      "10*9/L", &[("10*3/uL", 1.0)], (0.0, 50.0)),
+    a("711-2", &[], "Eosinophils #", "嗜酸性粒细胞计数", &["嗜酸性粒细胞计数", "嗜酸性粒细胞数", "嗜酸性粒细胞绝对值", "EO#", "EOS#", "Eosinophils #", "Eosinophil count"],
+      "10*9/L", &[("10*3/uL", 1.0)], (0.0, 50.0)),
+    a("704-7", &[], "Basophils #", "嗜碱性粒细胞计数", &["嗜碱性粒细胞计数", "嗜碱性粒细胞数", "嗜碱性粒细胞绝对值", "BASO#", "Basophils #", "Basophil count"],
+      "10*9/L", &[("10*3/uL", 1.0)], (0.0, 20.0)),
+    a("788-0", &[], "RDW-CV", "红细胞分布宽度变异系数", &["红细胞分布宽度变异系数", "红细胞分布宽度CV", "RDW-CV", "RDW-C", "RDW"],
+      "%", &[], (5.0, 40.0)),
+    a("32623-1", &[], "Mean platelet volume", "平均血小板体积", &["平均血小板体积", "MPV", "Mean platelet volume"],
+      "fL", &[], (3.0, 30.0)),
+    a("32207-3", &[], "Platelet distribution width", "血小板分布宽度", &["血小板分布宽度", "PDW", "Platelet distribution width"],
+      "fL", &[], (3.0, 40.0)),
     // Lipids.
     a("2093-3", &["14647-2"], "Total cholesterol", "总胆固醇", &["总胆固醇", "胆固醇", "TC", "CHOL", "Total cholesterol", "Cholesterol", "Cholesterol, total"],
       "mmol/L", &[("mg/dL", MG_DL_CHOL)], (0.5, 25.0)),
@@ -109,14 +136,27 @@ pub const ANALYTES: &[Analyte] = &[
       "U/L", &[], (0.0, 5000.0)),
     a("1920-8", &[], "AST", "天门冬氨酸氨基转移酶", &["天门冬氨酸氨基转移酶", "天冬氨酸氨基转移酶", "谷草转氨酶", "AST", "GOT", "SGOT", "Aspartate aminotransferase"],
       "U/L", &[], (0.0, 5000.0)),
-    a("2324-2", &[], "GGT", "γ-谷氨酰转移酶", &["γ-谷氨酰转移酶", "γ-谷氨酰基转移酶", "谷氨酰转肽酶", "GGT", "γ-GT", "Gamma-glutamyl transferase"],
+    a("2324-2", &[], "GGT", "γ-谷氨酰转移酶",
+      &["γ-谷氨酰转移酶", "γ-谷氨酰基转移酶", "谷氨酰转肽酶", "γ-谷氨酰转肽酶", "r-谷氨酰转肽酶", "r-谷氨酰转移酶", "GGT", "γ-GT", "r-GT", "Gamma-glutamyl transferase"],
       "U/L", &[], (0.0, 5000.0)),
     a("6768-6", &[], "Alkaline phosphatase", "碱性磷酸酶", &["碱性磷酸酶", "ALP", "AKP", "Alkaline phosphatase"],
       "U/L", &[], (5.0, 3000.0)),
     a("1975-2", &["14631-6"], "Total bilirubin", "总胆红素", &["总胆红素", "TBIL", "T-BIL", "Total bilirubin", "Bilirubin, total"],
       "umol/L", &[("mg/dL", 17.1)], (0.5, 800.0)),
+    a("1968-7", &["14629-0"], "Direct bilirubin", "直接胆红素", &["直接胆红素", "结合胆红素", "DBIL", "D-BIL", "Direct bilirubin", "Bilirubin, direct"],
+      "umol/L", &[("mg/dL", 17.1)], (0.0, 600.0)),
+    a("1971-1", &["14630-8"], "Indirect bilirubin", "间接胆红素", &["间接胆红素", "非结合胆红素", "IBIL", "I-BIL", "Indirect bilirubin", "Bilirubin, indirect"],
+      "umol/L", &[("mg/dL", 17.1)], (0.0, 600.0)),
     a("1751-7", &[], "Albumin", "白蛋白", &["白蛋白", "清蛋白", "ALB", "Albumin"],
       "g/L", &[("g/dL", 10.0)], (5.0, 70.0)),
+    a("10834-0", &[], "Globulin", "球蛋白", &["球蛋白", "GLB", "GLOB", "Globulin"],
+      "g/L", &[("g/dL", 10.0)], (5.0, 90.0)),
+    a("1759-0", &[], "Albumin/globulin ratio", "白蛋白/球蛋白比值", &["白蛋白/球蛋白比值", "白球比", "白球比例", "白蛋白/球蛋白", "A/G", "Albumin/globulin ratio", "A/G ratio"],
+      RATIO, &[], (0.1, 10.0)),
+    a("2532-0", &[], "Lactate dehydrogenase", "乳酸脱氢酶", &["乳酸脱氢酶", "LDH", "LD", "Lactate dehydrogenase"],
+      "U/L", &[], (5.0, 20000.0)),
+    a("14628-2", &[], "Total bile acids", "总胆汁酸", &["总胆汁酸", "TBA", "Total bile acids", "Bile acids, total"],
+      "umol/L", &[], (0.0, 1000.0)),
     a("2885-2", &[], "Total protein", "总蛋白", &["总蛋白", "TP", "Total protein", "Protein, total"],
       "g/L", &[("g/dL", 10.0)], (20.0, 130.0)),
     // Kidney.
@@ -135,6 +175,10 @@ pub const ANALYTES: &[Analyte] = &[
       "m[IU]/L", &[("u[IU]/mL", 1.0)], (0.001, 200.0)),
     a("3024-7", &["14920-3"], "Free T4", "游离甲状腺素", &["游离甲状腺素", "游离T4", "FT4", "Free T4", "Free thyroxine", "Thyroxine, free"],
       "pmol/L", &[("ng/dL", 12.87)], (0.5, 150.0)),
+    a("3051-0", &["14928-6"], "Free T3", "游离三碘甲状腺原氨酸", &["游离三碘甲状腺原氨酸", "游离T3", "FT3", "Free T3", "Free triiodothyronine", "Triiodothyronine, free"],
+      "pg/mL", &[("pmol/L", 0.651)], (0.2, 50.0)),
+    a("13965-9", &[], "Homocysteine", "同型半胱氨酸", &["同型半胱氨酸", "同型半胱氨酸测定", "HCY", "Homocysteine"],
+      "umol/L", &[], (0.5, 500.0)),
     a("30522-7", &[], "hs-CRP", "超敏C反应蛋白", &["超敏C反应蛋白", "超敏C-反应蛋白", "hs-CRP", "hsCRP", "High-sensitivity CRP", "C-reactive protein, high sensitivity"],
       "mg/L", &[("mg/dL", 10.0)], (0.0, 500.0)),
     a("1989-3", &[], "25-hydroxyvitamin D", "25-羟基维生素D", &["25-羟基维生素D", "25羟基维生素D", "维生素D", "25(OH)D", "25-OH Vitamin D", "Vitamin D, 25-hydroxy"],
@@ -149,6 +193,7 @@ pub const ANALYTES: &[Analyte] = &[
 /// Qualitative results and ranges as reports print them.
 pub const QUALITATIVE: &[&str] = &[
     "阴性", "阳性", "弱阳性", "-", "+", "++", "+++", "±", "(-)", "(+)", "negative", "positive", "neg", "pos", "trace",
+    "阴性(-)", "阳性(+)",
 ];
 
 pub fn is_qualitative_text(s: &str) -> bool {
@@ -160,6 +205,11 @@ impl Analyte {
     /// All units this analyte may be printed in, canonical first.
     pub fn units(&self) -> impl Iterator<Item = &'static str> + '_ {
         std::iter::once(self.unit).chain(self.alt_units.iter().map(|(u, _)| *u))
+    }
+
+    /// True for a ratio, which reports print without a unit.
+    pub fn unitless(&self) -> bool {
+        self.unit == RATIO
     }
 
     /// Factor converting a value in `unit` to the canonical unit.
@@ -219,7 +269,8 @@ pub fn fold(s: &str) -> String {
 }
 
 /// Matching key for printed names: folded, lowercase, without spaces and
-/// punctuation; γ and its OCR look-alikes collapse to `y`.
+/// punctuation; γ and its OCR look-alikes collapse to `y`. `#` stays: it
+/// tells a count (`NEUT#`) from a percentage (`NEUT%`).
 pub fn name_key(s: &str) -> String {
     fold(s)
         .to_lowercase()
@@ -227,7 +278,7 @@ pub fn name_key(s: &str) -> String {
         .filter_map(|c| match c {
             'γ' => Some('y'),
             c if c.is_whitespace() => None,
-            '-' | '_' | '·' | '・' | '.' | ',' | ':' | ';' | '(' | ')' | '[' | ']' | '【' | '】' | '/' | '%' | '#' | '*'
+            '-' | '_' | '·' | '・' | '.' | ',' | ':' | ';' | '(' | ')' | '[' | ']' | '【' | '】' | '/' | '%' | '*'
             | '\'' | '"' | '、' | '，' | '。' | '：' => None,
             c => Some(c),
         })
@@ -289,14 +340,16 @@ pub fn match_name(printed: &str, urine: bool) -> Option<(&'static Analyte, NameM
             return Some((a, NameMatch::Exact));
         }
     }
-    // One edit away from exactly one alias (long names only, so 血糖 never becomes 尿糖).
+    // One edit away from exactly one alias: an OCR slip in a long name.
     for k in keys.iter().take(2) {
-        if k.chars().count() < 4 {
+        if !fuzzy_candidate(k) {
             continue;
         }
+        let first = k.chars().next();
+        let short = k.chars().count() == 4;
         let mut best: Vec<&'static Analyte> = Vec::new();
         for (alias, analytes) in alias_index() {
-            if alias.chars().count() >= 4 && edit_distance_at_most_one(k, alias) {
+            if alias.chars().count() >= 4 && (!short || alias.chars().next() == first) && edit_distance_at_most_one(k, alias) {
                 for a in analytes {
                     if !best.iter().any(|b| std::ptr::eq(*b, *a)) {
                         best.push(a);
@@ -309,6 +362,20 @@ pub fn match_name(printed: &str, urine: bool) -> Option<(&'static Analyte, NameM
         }
     }
     None
+}
+
+/// Whether a name key is long enough to be matched one edit away. In an
+/// abbreviation a single letter is the whole difference between two analytes
+/// (`DBIL`/`TBIL`, `VLDL-C`/`LDL-C`), so Latin keys need six characters. A
+/// four-character Chinese name must keep its first character, which is the
+/// part that tells 总胆红素 from 尿胆红素; 血糖 never becomes 尿糖.
+fn fuzzy_candidate(key: &str) -> bool {
+    let n = key.chars().count();
+    if key.chars().any(|c| ('\u{4E00}'..='\u{9FFF}').contains(&c)) {
+        n >= 4
+    } else {
+        n >= 6
+    }
 }
 
 /// `低密度脂蛋白胆固醇(LDL-C)` → (`低密度脂蛋白胆固醇`, [`LDL-C`]).
@@ -436,6 +503,8 @@ pub fn normalize_unit(printed: &str) -> Option<&'static str> {
         "mg/l" => "mg/L",
         "ug/l" => "ug/L",
         "ng/ml" => "ng/mL",
+        "pg/ml" => "pg/mL",
+        "{ratio}" => RATIO,
         "u/ml" => "U/mL",
         "ng/dl" => "ng/dL",
         "u/l" | "iu/l" => "U/L",
@@ -473,6 +542,19 @@ pub fn parse_number(s: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// A value printed with its unit and no space, as phone apps do:
+/// `3.86mmol/l` → (3.86, `mmol/l`). `None` unless what follows the number is
+/// a known unit, so `109/L` (10⁹/L without its superscript) stays a unit.
+pub fn split_number_unit(s: &str) -> Option<(f64, String)> {
+    let t = fold(s);
+    let t = t.trim();
+    let end = t.char_indices().find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | ','))).map(|(i, _)| i)?;
+    let (number, unit) = (&t[..end], t[end..].trim());
+    let value = parse_number(number)?;
+    normalize_unit(unit)?;
+    Some((value, unit.to_string()))
+}
+
 /// A reference range as printed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefRange {
@@ -481,11 +563,28 @@ pub struct RefRange {
     pub text: String,
 }
 
+/// `(3.50-9.50)` → `3.50-9.50`: the text inside one pair of enclosing
+/// parentheses, or the text itself.
+pub fn strip_parens(s: &str) -> &str {
+    let t = s.trim();
+    t.strip_prefix('(').and_then(|r| r.strip_suffix(')')).filter(|r| !r.is_empty()).map_or(t, str::trim)
+}
+
 pub fn parse_range(s: &str) -> Option<RefRange> {
-    let text = fold(s).trim().to_string();
-    let t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
+    let folded = fold(s);
+    let mut text = strip_parens(&folded).to_string();
+    let mut t: String = text.chars().filter(|c| !c.is_whitespace()).collect();
     if t.is_empty() {
         return None;
+    }
+    // `1.20-2.40-`: a range followed by the dash that stands for "no unit".
+    let unitless = t
+        .strip_suffix('-')
+        .filter(|r| r.contains(['-', '~']) && r.ends_with(|c: char| c.is_ascii_digit()))
+        .map(str::to_string);
+    if let Some(rest) = unitless {
+        t = rest;
+        text = text.trim_end().trim_end_matches('-').trim_end().to_string();
     }
     if is_qualitative_text(&t) {
         return Some(RefRange { low: None, high: None, text });
@@ -514,7 +613,7 @@ pub enum Direction {
 
 /// What a printed flag says, if it says a direction (`↑`, `H`, `偏高`, …).
 pub fn flag_direction(flag: &str) -> Option<Direction> {
-    match fold(flag).trim() {
+    match strip_parens(&fold(flag)) {
         "↑" | "↑↑" | "H" | "HH" | "h" | "高" | "偏高" => Some(Direction::High),
         "↓" | "↓↓" | "L" | "LL" | "l" | "低" | "偏低" => Some(Direction::Low),
         _ => None,
@@ -593,6 +692,16 @@ mod tests {
         assert_eq!(code("尿蛋白(PRO)", false), Some(("20454-5", NameMatch::Exact)));
         assert_eq!(code("血糖", false), Some(("1558-6", NameMatch::Exact)));
         assert_eq!(code("年龄", false), None);
+        // One letter apart is another analyte, not an OCR slip.
+        assert_eq!(code("DBIL", false), Some(("1968-7", NameMatch::Exact)));
+        assert_eq!(code("IBIL", false), Some(("1971-1", NameMatch::Exact)));
+        assert_eq!(code("VLDL-C", false), None);
+        assert_eq!(code("尿胆红素", false), None);
+        assert_eq!(code("总胆红索", false), Some(("1975-2", NameMatch::Fuzzy)));
+        // A count and a percentage differ only in `#` and `%`.
+        assert_eq!(code("NEUT#", false), Some(("751-8", NameMatch::Exact)));
+        assert_eq!(code("NEUT%", false), Some(("770-8", NameMatch::Exact)));
+        assert_eq!(code("白蛋白/球蛋白比值", false), Some(("1759-0", NameMatch::Exact)));
         assert_eq!(resolve("LOINC:22748-8").unwrap().loinc, "13457-7");
     }
 
@@ -622,6 +731,16 @@ mod tests {
         assert_eq!(parse_range("≥ 90").map(|r| r.low), Some(Some(90.0)));
         assert!(parse_range("阴性").is_some_and(|r| r.low.is_none() && r.high.is_none()));
         assert!(parse_range("2024-06-12").is_none());
+        // As clinics print them: in parentheses, or with a dash for "no unit".
+        assert_eq!(parse_range("(3.50-9.50)").map(|r| (r.low, r.high, r.text)), Some((Some(3.5), Some(9.5), "3.50-9.50".into())));
+        assert_eq!(parse_range("(>1.00)").map(|r| (r.low, r.high)), Some((Some(1.0), None)));
+        assert_eq!(parse_range("1.20-2.40-").map(|r| (r.low, r.high, r.text)), Some((Some(1.2), Some(2.4), "1.20-2.40".into())));
+        assert!(parse_range("(阴性（-）)").is_some_and(|r| r.low.is_none() && r.text == "阴性(-)"));
+        assert_eq!(flag_direction("(H)"), Some(Direction::High));
+        assert_eq!(split_number_unit("3.86mmol/l"), Some((3.86, "mmol/l".into())));
+        assert_eq!(split_number_unit("21.6U/L"), Some((21.6, "U/L".into())));
+        assert_eq!(split_number_unit("109/L"), None);
+        assert_eq!(normalize_unit("pg/mL"), Some("pg/mL"));
         assert_eq!(flag_direction("↑"), Some(Direction::High));
         assert_eq!(against_range(3.6, Some(0.0), Some(3.4)), Some(Direction::High));
     }

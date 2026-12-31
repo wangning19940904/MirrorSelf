@@ -72,7 +72,13 @@ pub fn validate(r: &LabResult, ctx: &Context) -> Validated {
         .as_deref()
         .filter(|c| labs::loinc_is_valid(c))
         .and_then(labs::by_loinc)
-        .or_else(|| labs::match_name(&r.analyte_name, false).map(|(a, _)| a));
+        // A provider that names no code gets the name looked up, but never
+        // against blood analytes for a row it placed in another specimen.
+        .or_else(|| match r.specimen.as_deref() {
+            None => labs::match_name(&r.analyte_name, false).map(|(a, _)| a),
+            Some("urine") => labs::match_name(&r.analyte_name, true).map(|(a, _)| a).filter(|a| a.urine),
+            Some(_) => None,
+        });
     let (code_system, code) = match (analyte, r.loinc.as_deref().filter(|c| labs::loinc_is_valid(c))) {
         (Some(a), _) => ("loinc", a.loinc.to_string()),
         (None, Some(code)) => {
@@ -98,7 +104,12 @@ pub fn validate(r: &LabResult, ctx: &Context) -> Validated {
             }
         }
         Some(a) => {
-            match ucum.and_then(|u| a.factor(u)) {
+            // A ratio is printed without a unit.
+            let factor = match ucum {
+                None if printed_unit.is_none() && a.unitless() => Some(1.0),
+                unit => unit.and_then(|u| a.factor(u)),
+            };
+            match factor {
                 Some(factor) => {
                     unit_canonical = Some(a.unit);
                     value_canonical = r.value.map(|v| v * factor);
@@ -159,6 +170,8 @@ mod tests {
             bbox: [0.0; 4],
             confidence: conf,
             ref_text: None,
+            panel: None,
+            specimen: None,
         }
     }
 

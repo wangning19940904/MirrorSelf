@@ -53,11 +53,25 @@ development package.
   you change `fixtures/apple-health/export.xml`, update
   `crates/core/tests/acceptance.rs` with it.
 - Checkup-report fixtures are generated: a spec (`fixtures/reports/**/*.json`,
-  renderer input and ground truth) is drawn as a PDF, a scan and photos by
+  renderer input and ground truth) is drawn as a PDF, a scan, photos or phone
+  screenshots (a clinic app's result page, an imaging viewer) by
   `tools/report-fixtures/render.swift`, and OCR is recorded next to each file
   (`*.ocr.json`). After changing a spec, the renderer or the Swift OCR helper,
   run `tools/report-fixtures/regenerate.sh` on a Mac and commit the results.
   The eval set keeps only specs and recordings; its renders are git-ignored.
+- A file is a report in one of two ways: `import report` declares it (raw
+  kind `checkup_report`), or an upload keeps its generic kind (`file_pdf`,
+  `file_image`) and `report.ocr`/`report.extract` read it as a candidate and
+  file it only on `pipeline::report::Evidence`. Never relabel a raw object,
+  and never make an unreadable candidate a processing error. `Source::accepts`
+  keeps candidates unprocessed where OCR is missing or `[ocr]
+  recognise_uploads` is off.
+- A test harness that imports PDFs or images sets `[ocr] provider` to `none`
+  or `recorded:<dir>`, so `cargo test` never runs Apple Vision unless
+  `MIRRORSELF_LIVE_OCR=1`.
+- Real reports and screenshots are for trying the extractor, never for the
+  repository. When one exposes a layout the rules miss, add a synthetic spec
+  that draws the same layout with made-up names and values.
 - OCR and extraction sit behind `models::ModelProvider`. Whatever a provider
   returns goes through `models::validate`, which decides what waits for
   review. Extraction rules: `models/rules.rs`; analytes, LOINC codes and units:

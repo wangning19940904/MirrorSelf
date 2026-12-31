@@ -1,0 +1,63 @@
+{
+  "id": "zh-viewer-2025",
+  "language": "zh",
+  "provider": "示例互联网医院（示例）",
+  "title": "报告详情",
+  "header": [
+    "当前就诊人",
+    "测试用户 | 8000000001"
+  ],
+  "columns": [
+    {
+      "key": "name",
+      "label": "项目名称",
+      "x": 238.0
+    },
+    {
+      "key": "range",
+      "label": "参考值",
+      "x": 530.0
+    },
+    {
+      "key": "value",
+      "label": "检验值",
+      "x": 820.0
+    }
+  ],
+  "pages": [],
+  "outputs": [
+    "screenshot"
+  ],
+  "clock": "20:16",
+  "issued_at": "2025-04-09",
+  "viewer": {
+    "app": "imageviewer",
+    "topLeft": [
+      "测试用户",
+      "年龄: 035Y",
+      "性别: M"
+    ],
+    "topRight": [
+      "描述:",
+      "检查编号: TESTCR2504090001",
+      "检查日期: 09-四月-2025",
+      "检查时间: 10:41:07",
+      "缩放系数: 0.21"
+    ],
+    "bottomLeft": [
+      "1/1",
+      "框架编号: 1",
+      "图像号: 1",
+      "序列号: 1",
+      "窗宽/窗位: W:1400 L:1700"
+    ],
+    "bottomRight": [
+      "设备厂家: EXAMPLE",
+      "设备型号: DEMO X1",
+      "机构: Example Imaging Clinic",
+      "层厚:",
+      "像素间距:"
+    ],
+    "thumbnail": "09-四月-2025 10..."
+  }
+}

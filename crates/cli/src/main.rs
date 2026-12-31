@@ -421,7 +421,14 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         }
         Command::Import { source, path, lang: None, no_process } => {
             let report = app.import_file(&source, &path, !no_process)?;
-            out(serde_json::to_value(&report)?, render::import);
+            let mut v = serde_json::to_value(&report)?;
+            // A PDF or an image stored as a plain file may have been
+            // recognised as a report by its content.
+            let doc = mirrorself_core::pipeline::report::document_id(&report.raw_id);
+            if let Ok(d) = q.document(&doc, false) {
+                v["document"] = d;
+            }
+            out(v, render::import_report);
         }
         Command::Items(cmd) => cmd_items::run(app, cmd, out)?,
         Command::Sync(cmd) => cmd_sync::run(app, cmd, out)?,

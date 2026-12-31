@@ -30,7 +30,7 @@ use crate::error::invalid;
 pub use validate::{validate, Context as ValidateContext, Reason, Validated};
 
 /// Version of the built-in extractor; part of `report.extract`'s outputs.
-pub const RULES_VERSION: &str = "1.0.0";
+pub const RULES_VERSION: &str = "1.1.0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentInput<'a> {
@@ -79,19 +79,30 @@ pub struct OcrDocument {
 }
 
 impl OcrDocument {
-    /// Page text in reading order, one line per OCR line.
+    /// Page text in reading order, one line per OCR line: top to bottom,
+    /// and left to right among lines at the same height.
     pub fn page_text(page: &OcrPage) -> String {
+        let middle = |l: &OcrLine| (l.bbox[1] + l.bbox[3]) / 2.0;
         let mut lines: Vec<&OcrLine> = page.lines.iter().collect();
-        lines.sort_by(|a, b| {
-            let (ya, yb) = ((a.bbox[1] + a.bbox[3]) / 2.0, (b.bbox[1] + b.bbox[3]) / 2.0);
-            let h = (a.bbox[3] - a.bbox[1]).max(b.bbox[3] - b.bbox[1]).max(1.0);
-            if (ya - yb).abs() < h * 0.5 {
-                a.bbox[0].total_cmp(&b.bbox[0])
-            } else {
-                ya.total_cmp(&yb)
+        lines.sort_by(|a, b| middle(a).total_cmp(&middle(b)));
+        // "At the same height" is not transitive, so it cannot be a sort
+        // order: walk down the page and start a new row when a line sits
+        // clearly below the row's first one.
+        let mut rows: Vec<Vec<&OcrLine>> = Vec::new();
+        for line in lines {
+            let same_row = rows.last().and_then(|r| r.first()).is_some_and(|first| {
+                let h = (first.bbox[3] - first.bbox[1]).max(line.bbox[3] - line.bbox[1]).max(1.0);
+                middle(line) - middle(first) < h * 0.5
+            });
+            match rows.last_mut() {
+                Some(row) if same_row => row.push(line),
+                _ => rows.push(vec![line]),
             }
-        });
-        lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
+        }
+        for row in &mut rows {
+            row.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+        }
+        rows.iter().flatten().map(|l| l.text.as_str()).collect::<Vec<_>>().join("\n")
     }
 }
 
@@ -100,6 +111,33 @@ impl OcrDocument {
 pub struct LabExtraction {
     pub report: ReportInfo,
     pub results: Vec<LabResult>,
+    /// Rows the source shows without a value (an app listing a panel whose
+    /// results it does not display). They are not results; the document
+    /// only records that they were there.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blank: Vec<BlankRow>,
+}
+
+/// A lab row with a name, and perhaps a range, but no value in the source.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct BlankRow {
+    /// The analyte exactly as printed (untrusted document text).
+    pub analyte_name: String,
+    pub loinc: Option<String>,
+    pub page: u32,
+    pub panel: Option<String>,
+}
+
+/// What an imaging viewer's overlay says about a study, as printed
+/// (untrusted document text). The date is the report's `issued_at`.
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+pub struct ImagingStudy {
+    pub accession: Option<String>,
+    /// `HH:MM:SS`, local to wherever the study was done.
+    pub time: Option<String>,
+    pub facility: Option<String>,
+    pub device_maker: Option<String>,
+    pub device_model: Option<String>,
 }
 
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
@@ -109,6 +147,20 @@ pub struct ReportInfo {
     pub provider: Option<String>,
     /// `zh` or `en`.
     pub language: Option<String>,
+    /// What the document turned out to be: `lab_report` (it has lab rows)
+    /// or `imaging_study` (a viewer's screen); `None` when neither.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub kind: Option<String>,
+    /// `screenshot` when the image is a phone's screen (it has a status
+    /// bar). The clock on it is when it was captured, not a result's date.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capture: Option<String>,
+    /// Titles of the panels the rows sit under, in document order
+    /// (untrusted document text).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub panels: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub study: Option<ImagingStudy>,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -131,6 +183,14 @@ pub struct LabResult {
     /// The printed reference range text (`0-3.40`, `<5.20`, `阴性`).
     #[serde(default)]
     pub ref_text: Option<String>,
+    /// The title the row sits under (`血脂二号`), as printed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub panel: Option<String>,
+    /// `urine` or `other` (stool, …) when the section says the row is not a
+    /// blood test; `None` for blood or unknown. A name alone is then not
+    /// enough to map it: stool `红细胞` is not a red cell count.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub specimen: Option<String>,
 }
 
 pub trait ModelProvider: Send + Sync {
@@ -138,6 +198,13 @@ pub trait ModelProvider: Send + Sync {
     fn name(&self) -> String;
 
     fn ocr(&self, input: &DocumentInput<'_>) -> Result<OcrDocument>;
+
+    /// False when this host has no OCR at all. Files nobody declared to be
+    /// reports (uploads) are then left alone instead of failing one by one;
+    /// an explicit `import report` still runs and reports why it cannot.
+    fn available(&self) -> bool {
+        true
+    }
 
     /// Fills the §5 schema from OCR output. The default is the deterministic
     /// layout parser; LLM providers override this.
@@ -162,6 +229,10 @@ impl ModelProvider for Unavailable {
     fn ocr(&self, _input: &DocumentInput<'_>) -> Result<OcrDocument> {
         Err(invalid(self.0.clone()))
     }
+
+    fn available(&self) -> bool {
+        false
+    }
 }
 
 /// The provider named in `[ocr] provider` (default: `apple-vision` on
@@ -181,5 +252,27 @@ pub fn from_config(cfg: &OcrConfig) -> Result<Box<dyn ModelProvider>> {
         _ => Err(invalid(format!(
             "unknown model provider '{name}' (expected apple-vision, recorded:<dir> or none)"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn line(text: &str, x: f64, y: f64) -> OcrLine {
+        OcrLine { text: text.into(), bbox: [x, y, x + 40.0, y + 10.0], confidence: 1.0, words: Vec::new() }
+    }
+
+    #[test]
+    fn page_text_reads_rows_top_down_and_left_to_right() {
+        let page = |lines| OcrPage { page: 1, width: 600.0, height: 800.0, source: "ocr".into(), lines, alt_lines: None };
+        let p = page(vec![line("value", 300.0, 101.0), line("below", 50.0, 130.0), line("name", 50.0, 100.0)]);
+        assert_eq!(OcrDocument::page_text(&p), "name\nvalue\nbelow");
+        // Lines a few points apart, each "level" with the next but not with
+        // the one after: no order of pairs exists, and none is needed.
+        let stairs: Vec<OcrLine> = (0..60).map(|i| line(&i.to_string(), 500.0 - 7.0 * f64::from(i), 4.0 * f64::from(i))).collect();
+        let text = OcrDocument::page_text(&page(stairs));
+        assert_eq!(text.lines().count(), 60);
+        assert_eq!(text.lines().next(), Some("1"), "0 and 1 share a row; 1 is further left");
     }
 }

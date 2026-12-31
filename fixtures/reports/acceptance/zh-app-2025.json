@@ -1,0 +1,312 @@
+{
+  "id": "zh-app-2025",
+  "language": "zh",
+  "provider": "示例互联网医院（示例）",
+  "title": "报告详情",
+  "header": [
+    "当前就诊人",
+    "测试用户 | 8000000001"
+  ],
+  "columns": [
+    {
+      "key": "name",
+      "label": "项目名称",
+      "x": 238.0
+    },
+    {
+      "key": "range",
+      "label": "参考值",
+      "x": 530.0
+    },
+    {
+      "key": "value",
+      "label": "检验值",
+      "x": 820.0
+    }
+  ],
+  "pages": [
+    {
+      "sections": [
+        {
+          "title": "肾功一号(UREA,UA,CREA，eGFR)",
+          "rows": [
+            {
+              "name": "尿素 BUN/UREA",
+              "value": "3.91",
+              "unit": "mmol/l",
+              "range": "3.10-8.00",
+              "truth": {
+                "loinc": "22664-7",
+                "value": 3.91,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 3.1,
+                "ref_high": 8.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "尿酸 UA",
+              "value": "512",
+              "flag": "↑",
+              "unit": "umol/L",
+              "range": "202.30-416.50",
+              "truth": {
+                "loinc": "3084-1",
+                "value": 512.0,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 202.3,
+                "ref_high": 416.5,
+                "flag": "↑"
+              }
+            },
+            {
+              "name": "肌酐 CREA",
+              "value": "81.6",
+              "unit": "umol/L",
+              "range": "57-97",
+              "truth": {
+                "loinc": "2160-0",
+                "value": 81.6,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 57.0,
+                "ref_high": 97.0,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "2025-08-21"
+      ]
+    },
+    {
+      "sections": [
+        {
+          "title": "血脂二号（TG、TC、HDL、LDL）",
+          "rows": [
+            {
+              "name": "低密度脂蛋白胆固醇 LDL-C",
+              "value": "3.12",
+              "unit": "mmol/l",
+              "range": "0.00-3.37",
+              "truth": {
+                "loinc": "13457-7",
+                "value": 3.12,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 3.37,
+                "flag": null
+              }
+            },
+            {
+              "name": "总胆固醇 TChol",
+              "value": "4.61",
+              "unit": "mmol/l",
+              "range": "0.00-5.60",
+              "truth": {
+                "loinc": "2093-3",
+                "value": 4.61,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 5.6,
+                "flag": null
+              }
+            },
+            {
+              "name": "甘油三酯 TRIG",
+              "value": "1.38",
+              "unit": "mmol/l",
+              "range": "0.00-2.30",
+              "truth": {
+                "loinc": "2571-8",
+                "value": 1.38,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 2.3,
+                "flag": null
+              }
+            },
+            {
+              "name": "高密度脂蛋白胆固醇 HDL-C",
+              "value": "0.94",
+              "flag": "↓",
+              "unit": "mmol/l",
+              "range": ">1.00",
+              "truth": {
+                "loinc": "2085-9",
+                "value": 0.94,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 1.0,
+                "ref_high": null,
+                "flag": "↓"
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "2025-08-21"
+      ]
+    },
+    {
+      "sections": [
+        {
+          "title": "肝功一号 (ALT,AST,TBI,DBI,TP,ALB)",
+          "rows": [
+            {
+              "name": "总胆红素TBIL",
+              "value": "11.42",
+              "unit": "umol/L",
+              "range": "0-26",
+              "truth": {
+                "loinc": "1975-2",
+                "value": 11.42,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 0.0,
+                "ref_high": 26.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "总蛋白 TP",
+              "value": "74.3",
+              "unit": "g/L",
+              "range": "65.00-85.00",
+              "truth": {
+                "loinc": "2885-2",
+                "value": 74.3,
+                "value_text": null,
+                "unit": "g/L",
+                "ref_low": 65.0,
+                "ref_high": 85.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "球蛋白 GLB",
+              "value": "27.9",
+              "unit": "g/L",
+              "range": "20.00-40.00",
+              "truth": {
+                "loinc": "10834-0",
+                "value": 27.9,
+                "value_text": null,
+                "unit": "g/L",
+                "ref_low": 20.0,
+                "ref_high": 40.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "白蛋白 ALB",
+              "value": "46.4",
+              "unit": "g/L",
+              "range": "40.00-55.00",
+              "truth": {
+                "loinc": "1751-7",
+                "value": 46.4,
+                "value_text": null,
+                "unit": "g/L",
+                "ref_low": 40.0,
+                "ref_high": 55.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "白蛋白/球蛋白比值 A/G",
+              "value": "1.663082437275985663",
+              "unit": "-",
+              "range": "1.20-2.40",
+              "truth": {
+                "loinc": "1759-0",
+                "value": 1.6630824372759856,
+                "value_text": null,
+                "unit": null,
+                "ref_low": 1.2,
+                "ref_high": 2.4,
+                "flag": null
+              }
+            },
+            {
+              "name": "直接胆红素 DBIL",
+              "value": "4.86",
+              "unit": "umol/L",
+              "range": "0.00-8.00",
+              "truth": {
+                "loinc": "1968-7",
+                "value": 4.86,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 0.0,
+                "ref_high": 8.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "谷丙转氨酶 ALT",
+              "value": "23.5",
+              "unit": "U/L",
+              "range": "9.00-60.00",
+              "truth": {
+                "loinc": "1742-6",
+                "value": 23.5,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 9.0,
+                "ref_high": 60.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "谷草转氨酶 AST",
+              "value": "19.8",
+              "unit": "U/L",
+              "range": "15.00-45.00",
+              "truth": {
+                "loinc": "1920-8",
+                "value": 19.8,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 15.0,
+                "ref_high": 45.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "间接胆红素 IBIL",
+              "value": "6.56",
+              "unit": "umol/L",
+              "range": "0.00-18.00",
+              "truth": {
+                "loinc": "1971-1",
+                "value": 6.56,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 0.0,
+                "ref_high": 18.0,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "2025-08-21"
+      ]
+    }
+  ],
+  "outputs": [
+    "screenshot"
+  ],
+  "clock": "20:14",
+  "issued_at": "2025-08-21"
+}

@@ -95,7 +95,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_lab_results",
         title: "Lab results",
-        description: "Lab values from imported checkup reports, newest first: value and unit, the report's own printed reference range and flag, vs_printed_range (above/below/within, from the printed range), confidence, verified (confirmed by the user), and the document and page each value was read from. Values still waiting for the user's review are left out and counted in pending_review.",
+        description: "Lab values from imported checkup reports and screenshots, newest first: value and unit, the report's own printed reference range and flag, vs_printed_range (above/below/within, from the printed range), the panel the row sits under as printed, confidence, verified (confirmed by the user), and the document and page each value was read from. Values still waiting for the user's review are left out and counted in pending_review.",
         scope: "health:labs",
         input_schema: || json!({
             "type": "object",

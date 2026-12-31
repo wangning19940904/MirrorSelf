@@ -11,6 +11,19 @@ Apple Health export becomes `apple_health_export`, an Alipay bill
 (`file_pdf`, `file_image`, `file_text`, `file_other`). The pipeline runs
 right after each upload.
 
+A PDF or an image may be a checkup report: a clinic's PDF, a photo of a lab
+sheet, a screenshot of the clinic's app or of an imaging viewer. Nothing in
+its bytes says so, so it is stored under its generic kind like any other
+file and then read on the hub (OCR, on the hub itself). When its content
+shows lab rows or an imaging viewer's overlay it is also filed as a checkup
+report or an imaging study, dated by the report and not by the upload, and
+the page says so: "Recognised as a checkup report dated 2025-08-21: 2
+values stored, 1 more to review on the hub". Values that need a second look
+wait in the review queue (`mirrorself review list`). A file that is not a report, or
+that cannot be read, simply stays a file; that is not an upload error. See
+"Uploads" under "Checkup reports" in the README for the rule and for
+`[ocr] recognise_uploads = false`, which turns recognition off.
+
 ## Turn on LAN access
 
 By default the hub listens on loopback only (`127.0.0.1:12500`), so a phone
@@ -120,6 +133,10 @@ never the name, and never the file contents.
   export can take a few minutes; keep the page open until it reports the
   result. If the pipeline reports a problem, the file is still stored and the
   page shows the error next to it.
+- Where the hub has OCR, every uploaded PDF and image is read to see whether
+  it is a report, up to 80 pages and 64 MiB: on an M-series Mac mini, under
+  a second for a screenshot and about 0.7 s per scanned page. A batch of
+  holiday photos takes that much longer.
 - Re-uploading identical bytes stores nothing new (`created: false`, "Already
   on the hub").
 - No QR code, native app, TLS, or remote access.
@@ -155,12 +172,30 @@ file is new, 200 when it was already stored) is:
   "source": "file",
   "kind": "file_pdf",
   "name": "体检报告 2026.pdf",
-  "errors": []
+  "errors": [],
+  "recognition": {
+    "recognised": true,
+    "as": "checkup_report",
+    "document_id": "doc_52009beb…",
+    "issued_at": "2026-03-18",
+    "results": 16,
+    "pending_review": 3,
+    "rows_without_value": 0
+  }
 }
 ```
 
 `errors` lists processing problems for this file, as
-`{processor, status, error}`. Error responses are `{"error": "…", "code": "…"}`
+`{processor, status, error}`. `recognition` is present when the hub looked
+at a PDF or an image: either the block above (`as` is `checkup_report` or
+`imaging_study`; the counts are as extracted, before any review: `results`
+were accepted and `pending_review` wait in the queue), or
+`{"recognised": false, "reason": "…"}` with `not_a_report`, `ocr_failed`,
+`unsupported_format`, `too_many_pages` or `too_large`. It is absent for
+other kinds of file, on a hub without OCR, and when recognition is off. It
+holds a type, a date and counts worked out from the file that was sent, and
+never the document's text, so an upload session still reads nothing it did
+not send. Error responses are `{"error": "…", "code": "…"}`
 with `code` one of `pair_required`, `token_not_allowed`, `wrong_code`,
 `code_expired`, `rate_limited`, `too_large`, `empty`, `bad_name`,
 `interrupted`, `import_failed`.

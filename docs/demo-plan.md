@@ -71,6 +71,10 @@ each workstream adds files instead of editing shared ones.
   add entities and links, since earlier ones are wiped), and `post_index`
   (after the search index was rebuilt; the place to add `search_fts` rows).
 - `derived_tables`: tables cleared by `process --rebuild`.
+- `accepts(config, models, kind)`: whether the source's per-object
+  processors run on a kind under this configuration (default: always). The
+  `report` source uses it to read uploaded PDFs and images only where OCR
+  exists; objects it turns away have no run and are picked up later.
 
 Stub modules are pre-registered for every workstream. A workstream fills in
 its own module and does not edit the registry.

@@ -19,6 +19,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/0005_enrich.sql"),
     include_str!("schema/0006_timeline.sql"),
     include_str!("schema/0007_checkup_reports.sql"),
+    include_str!("schema/0008_report_details.sql"),
 ];
 
 pub fn open(path: &Path, keys: &SubKeys) -> Result<Connection> {

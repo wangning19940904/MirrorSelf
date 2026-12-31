@@ -277,9 +277,24 @@
     });
   }
 
+  function count(n, one, many) { return n + " " + (n === 1 ? one : many); }
+
+  // What the hub read in a PDF or an image: only a type, a date and counts.
+  function recognised(r) {
+    if (!r || r.recognised !== true) return "";
+    var date = typeof r.issued_at === "string" && /^\d{4}-\d{2}-\d{2}$/.test(r.issued_at) ? " dated " + r.issued_at : "";
+    if (r.as === "imaging_study") return " Recognised as an imaging study" + date + ".";
+    var n = Number(r.results) || 0, pending = Number(r.pending_review) || 0, blank = Number(r.rows_without_value) || 0;
+    var text = " Recognised as a checkup report" + date + ": " + count(n, "value", "values") + " stored";
+    if (pending) text += ", " + pending + " more to review on the hub";
+    if (blank) text += "; " + count(blank, "row is", "rows are") + " listed without a value";
+    return text + ".";
+  }
+
   function describe(body) {
     var kind = KINDS[body.kind] || body.kind || "file";
     var text = body.created ? "Stored as " + kind + "." : "Already on the hub (" + kind + ").";
+    text += recognised(body.recognition);
     if (body.errors && body.errors.length) {
       var first = body.errors[0];
       return { text: text + " Processing reported a problem: " + (first.error || first.status), tone: "warn" };

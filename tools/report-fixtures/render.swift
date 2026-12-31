@@ -1,6 +1,8 @@
 // Renders synthetic checkup-report specs (fixtures/reports/**/*.json) into the
-// files the tests import: a PDF with a text layer, a scanned (image-only) PDF
-// and phone-style photos of each page. Fake data only; see regenerate.sh.
+// files the tests import: a PDF with a text layer, a scanned (image-only) PDF,
+// phone-style photos of each page, and phone screenshots (a clinic app's
+// result page per spec page, or an imaging viewer). Fake data only; see
+// regenerate.sh.
 //
 //   swiftc -O tools/report-fixtures/render.swift -o /tmp/render-reports
 //   /tmp/render-reports fixtures/reports/acceptance/zh-checkup-2024.json ...
@@ -24,6 +26,15 @@ struct Row: Decodable {
 struct Section: Decodable { let title: String; let rows: [Row] }
 struct PageSpec: Decodable { let sections: [Section]; let notes: [String]? }
 struct Photo: Decodable { let angle: Double; let blur: Double; let noise: Double; let perspective: Double? }
+/// The overlay of an imaging viewer: text in each corner of the image.
+struct Viewer: Decodable {
+    let app: String
+    let topLeft: [String]
+    let topRight: [String]
+    let bottomLeft: [String]
+    let bottomRight: [String]
+    let thumbnail: String
+}
 struct Spec: Decodable {
     let id: String
     let language: String
@@ -34,6 +45,11 @@ struct Spec: Decodable {
     let pages: [PageSpec]
     let outputs: [String]
     let photo: Photo?
+    /// Screenshots: the status-bar clock, a link drawn right of the panel
+    /// title, and the viewer overlay (instead of result cards).
+    let clock: String?
+    let link: String?
+    let viewer: Viewer?
 }
 
 let pageW: CGFloat = 595, pageH: CGFloat = 842
@@ -191,6 +207,170 @@ func photograph(_ page: CGImage, _ p: Photo, seed: Int) -> CGImage {
     return ci.createCGImage(img, from: canvas)!
 }
 
+// MARK: Screenshots
+
+let shotW: CGFloat = 1060, shotH: CGFloat = 2376
+
+func rgb(_ r: CGFloat, _ g: CGFloat, _ b: CGFloat) -> CGColor { CGColor(red: r, green: g, blue: b, alpha: 1) }
+
+func screenFont(_ size: CGFloat, bold: Bool = false) -> CTFont {
+    CTFontCreateWithName((bold ? "PingFangSC-Semibold" : "PingFangSC-Regular") as CFString, size, nil)
+}
+
+func textWidth(_ text: String, _ f: CTFont) -> CGFloat {
+    let attrs = [NSAttributedString.Key(kCTFontAttributeName as String): f]
+    return CGFloat(CTLineGetTypographicBounds(CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs)), nil, nil, nil))
+}
+
+enum Align { case left, center, right }
+
+/// Draws `text` at (x, top) in pixels from the top left of a screenshot.
+func put(_ ctx: CGContext, _ text: String, x: CGFloat, top: CGFloat, _ f: CTFont, _ color: CGColor, _ align: Align = .left) {
+    let attrs: [NSAttributedString.Key: Any] = [
+        NSAttributedString.Key(kCTFontAttributeName as String): f,
+        NSAttributedString.Key(kCTForegroundColorAttributeName as String): color,
+    ]
+    let line = CTLineCreateWithAttributedString(NSAttributedString(string: text, attributes: attrs))
+    let width = CGFloat(CTLineGetTypographicBounds(line, nil, nil, nil))
+    let left: CGFloat
+    switch align {
+    case .left: left = x
+    case .center: left = x - width / 2
+    case .right: left = x - width
+    }
+    ctx.textPosition = CGPoint(x: left, y: shotH - top - CTFontGetAscent(f))
+    CTLineDraw(line, ctx)
+}
+
+func box(_ ctx: CGContext, x: CGFloat, top: CGFloat, w: CGFloat, h: CGFloat, radius: CGFloat, _ color: CGColor) {
+    ctx.setFillColor(color)
+    ctx.addPath(CGPath(roundedRect: CGRect(x: x, y: shotH - top - h, width: w, height: h), cornerWidth: radius, cornerHeight: radius, transform: nil))
+    ctx.fillPath()
+}
+
+/// Breaks `text` to fit `width`: between Chinese characters anywhere, in
+/// Latin text only at spaces, as a phone's text view does.
+func wrap(_ text: String, _ f: CTFont, width: CGFloat) -> [String] {
+    var pieces: [String] = []
+    var word = ""
+    for ch in text {
+        if ch.isASCII && ch != " " {
+            word.append(ch)
+        } else {
+            if !word.isEmpty { pieces.append(word); word = "" }
+            pieces.append(String(ch))
+        }
+    }
+    if !word.isEmpty { pieces.append(word) }
+    var lines: [String] = []
+    var line = ""
+    for piece in pieces {
+        if !line.isEmpty && textWidth(line + piece, f) > width {
+            lines.append(line.trimmingCharacters(in: .whitespaces))
+            line = piece == " " ? "" : piece
+        } else {
+            line += piece
+        }
+    }
+    if !line.trimmingCharacters(in: .whitespaces).isEmpty { lines.append(line.trimmingCharacters(in: .whitespaces)) }
+    return lines
+}
+
+func screen() -> CGContext {
+    let ctx = CGContext(data: nil, width: Int(shotW), height: Int(shotH), bitsPerComponent: 8, bytesPerRow: 0,
+                        space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+    ctx.setFillColor(rgb(1, 1, 1))
+    ctx.fill(CGRect(x: 0, y: 0, width: shotW, height: shotH))
+    return ctx
+}
+
+func statusBar(_ ctx: CGContext, _ spec: Spec, _ color: CGColor) {
+    put(ctx, spec.clock ?? "20:14", x: 80, top: 36, screenFont(40, bold: true), color)
+    put(ctx, "5G", x: 830, top: 40, screenFont(30, bold: true), color)
+    box(ctx, x: 906, top: 40, w: 70, h: 36, radius: 10, color)
+    box(ctx, x: 354, top: 2338, w: 352, h: 10, radius: 5, rgb(0.6, 0.6, 0.6))
+}
+
+/// A clinic app's "report details" page: one panel, a card per analyte with
+/// the reference range before the value and the unit attached to both.
+func drawAppPage(_ spec: Spec, _ index: Int) -> CGImage {
+    let ctx = screen()
+    box(ctx, x: 0, top: 0, w: shotW, h: 470, radius: 0, rgb(0.85, 0.84, 0.97))
+    box(ctx, x: 0, top: 428, w: shotW, h: shotH - 428 - 70, radius: 48, rgb(1, 1, 1))
+    box(ctx, x: 0, top: 2310, w: shotW, h: 66, radius: 0, rgb(0.96, 0.96, 0.96))
+    let ink = rgb(0.12, 0.12, 0.14), gray = rgb(0.5, 0.5, 0.52)
+    statusBar(ctx, spec, ink)
+    put(ctx, spec.title, x: shotW / 2, top: 140, screenFont(48), ink, .center)
+    if spec.header.count >= 2 {
+        put(ctx, spec.header[0], x: 205, top: 272, screenFont(34), gray)
+        put(ctx, spec.header[1], x: 205, top: 328, screenFont(38), ink)
+    }
+    let section = spec.pages[index].sections[0]
+    put(ctx, section.title, x: 56, top: 494, screenFont(40), ink)
+    if let link = spec.link {
+        put(ctx, link, x: 1006, top: 498, screenFont(34), rgb(0.33, 0.33, 0.72), .right)
+    }
+    let centers: [CGFloat] = [238, 530, 820]
+    for (i, c) in spec.columns.prefix(3).enumerated() {
+        put(ctx, c.label, x: centers[i], top: 592, screenFont(40), gray, .center)
+    }
+    let body = screenFont(34)
+    var top: CGFloat = 695
+    for row in section.rows {
+        let unit = row.unit ?? ""
+        let range = (row.range ?? "").isEmpty ? "-" : row.range!
+        let reference = unit.isEmpty ? range : "\(range) \(unit)"
+        var value = row.value + unit
+        if let f = row.flag { value += " " + f }
+        let squeezedName = textWidth(value, body) > 330
+        let cells = [wrap(row.name, body, width: squeezedName ? 250 : 290), wrap(reference, body, width: 300), [value]]
+        // A long value takes room from the other columns, as a flex row does.
+        let squeezed = squeezedName
+        let at: [CGFloat] = squeezed ? [215, 458, 778] : centers
+        let high = row.flag == "↑", low = row.flag == "↓"
+        box(ctx, x: 58, top: top, w: 944, h: 110, radius: 22, high ? rgb(0.97, 0.9, 0.92) : low ? rgb(0.9, 0.94, 0.98) : rgb(0.955, 0.955, 0.955))
+        for (i, lines) in cells.enumerated() {
+            let color = i == 2 && high ? rgb(0.8, 0.15, 0.2) : i == 2 && low ? rgb(0.2, 0.55, 0.9) : ink
+            let first = top + 55 - CGFloat(lines.count) * 26
+            for (k, line) in lines.enumerated() {
+                put(ctx, line, x: at[i], top: first + CGFloat(k) * 52 + 3, body, color, .center)
+            }
+        }
+        top += 132
+    }
+    // The date of the results, next to a small calendar glyph.
+    ctx.setStrokeColor(gray)
+    ctx.setLineWidth(4)
+    ctx.stroke(CGRect(x: 392, y: shotH - (top + 22) - 36, width: 34, height: 36))
+    put(ctx, spec.pages[index].notes?.first ?? "", x: 452, top: top + 14, screenFont(40), gray)
+    return ctx.makeImage()!
+}
+
+/// An imaging viewer in a phone's browser: a dark image with the study's
+/// details overlaid in its corners. The "image" is a few grey shapes.
+func drawViewer(_ spec: Spec, _ v: Viewer) -> CGImage {
+    let ctx = screen()
+    let ink = rgb(0.1, 0.1, 0.1), pale = rgb(0.86, 0.86, 0.86)
+    statusBar(ctx, spec, ink)
+    put(ctx, v.app, x: shotW / 2, top: 140, screenFont(50), ink, .center)
+    box(ctx, x: 0, top: 232, w: shotW, h: 240, radius: 0, rgb(0.28, 0.28, 0.28))
+    put(ctx, "主菜单", x: 42, top: 256, screenFont(42, bold: true), pale)
+    box(ctx, x: 0, top: 472, w: shotW, h: 1838, radius: 0, rgb(0, 0, 0))
+    box(ctx, x: 8, top: 726, w: 1044, h: 1120, radius: 0, rgb(0.22, 0.22, 0.22))
+    ctx.setFillColor(rgb(0.1, 0.1, 0.1))
+    ctx.fillEllipse(in: CGRect(x: 150, y: shotH - 1500, width: 330, height: 620))
+    ctx.fillEllipse(in: CGRect(x: 620, y: shotH - 1500, width: 300, height: 600))
+    let f = screenFont(30)
+    for (i, line) in v.topLeft.enumerated() { put(ctx, line, x: 8, top: 484 + CGFloat(i) * 48, f, pale) }
+    for (i, line) in v.topRight.enumerated() { put(ctx, line, x: 1052, top: 484 + CGFloat(i) * 48, f, pale, .right) }
+    let bottom = 2096 - CGFloat(max(v.bottomLeft.count, v.bottomRight.count)) * 48
+    for (i, line) in v.bottomLeft.enumerated() { put(ctx, line, x: 8, top: bottom + CGFloat(i) * 48, f, pale) }
+    for (i, line) in v.bottomRight.enumerated() { put(ctx, line, x: 1052, top: bottom + CGFloat(i) * 48, f, pale, .right) }
+    box(ctx, x: 34, top: 2124, w: 526, h: 112, radius: 8, rgb(0.18, 0.18, 0.18))
+    put(ctx, v.thumbnail, x: 176, top: 2152, screenFont(34), pale)
+    return ctx.makeImage()!
+}
+
 func writeJPEG(_ url: URL, _ image: CGImage, quality: Double) {
     let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
@@ -222,6 +402,13 @@ for path in CommandLine.arguments.dropFirst() {
             for i in 0..<n {
                 let shot = photograph(bitmap(spec, i, scale: 2.0), p, seed: i + spec.id.count)
                 writeJPEG(dir.appendingPathComponent("\(spec.id).photo-p\(i + 1).jpg"), shot, quality: 0.72)
+            }
+        case "screenshot":
+            if let v = spec.viewer {
+                writeJPEG(dir.appendingPathComponent("\(spec.id).screenshot-p1.jpg"), drawViewer(spec, v), quality: 0.85)
+            }
+            for i in 0..<n where spec.viewer == nil {
+                writeJPEG(dir.appendingPathComponent("\(spec.id).screenshot-p\(i + 1).jpg"), drawAppPage(spec, i), quality: 0.85)
             }
         default:
             FileHandle.standardError.write("unknown output \(output)\n".data(using: .utf8)!)

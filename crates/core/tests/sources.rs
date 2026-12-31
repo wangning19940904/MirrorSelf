@@ -1,7 +1,7 @@
 //! The source registry's shared behaviour: import routing, the `items`
 //! envelope and what a rebuild clears (docs/demo-plan.md).
 
-use mirrorself_core::config::Home;
+use mirrorself_core::config::{Config, Home};
 use mirrorself_core::error::user_error;
 use mirrorself_core::query::SearchQuery;
 use mirrorself_core::{App, RawInput, UserError};
@@ -12,6 +12,10 @@ fn new_app() -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path().join("home"));
     App::init(&home, "server", None).unwrap();
+    // No OCR: uploaded PDFs and images stay the files they are.
+    let mut config = Config::load(&home).unwrap();
+    config.ocr.provider = Some("none".into());
+    config.save(&home).unwrap();
     (dir, App::open(home).unwrap())
 }
 

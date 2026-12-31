@@ -60,7 +60,7 @@ fn page_link(raw_id: &str, document_id: Option<&str>, page: Option<i64>, bbox: O
 /// Columns read by [`lab_json`], in order.
 const LAB_COLUMNS: &str = "id, code, code_system, display, display_zh, analyte_name, value_num, value_text, unit,
     value_canonical, unit_canonical, ref_low, ref_high, ref_text, flag, vs_printed_range, observed_at, local_date,
-    document_id, raw_id, page, bbox, confidence, status, verified, edited, provider, report_date";
+    document_id, raw_id, page, bbox, confidence, status, verified, edited, provider, report_date, panel";
 
 fn lab_json(r: &Row<'_>) -> rusqlite::Result<Value> {
     let id: String = r.get(0)?;
@@ -74,6 +74,7 @@ fn lab_json(r: &Row<'_>) -> rusqlite::Result<Value> {
         "display": r.get::<_, Option<String>>(3)?,
         "display_zh": r.get::<_, Option<String>>(4)?,
         "analyte_name_as_printed": r.get::<_, Option<String>>(5)?,
+        "panel_as_printed": r.get::<_, Option<String>>(28)?,
         "value": r.get::<_, Option<f64>>(6)?,
         "value_text": r.get::<_, Option<String>>(7)?,
         "unit": r.get::<_, Option<String>>(8)?,
@@ -233,7 +234,7 @@ impl QueryService<'_> {
         let rows = self
             .conn
             .prepare(
-                "SELECT id, doc_type, issued_at, provider_name, language, pages, raw_id, title, results, pending_review
+                "SELECT id, doc_type, issued_at, provider_name, language, pages, raw_id, title, results, pending_review, details
                  FROM v_documents ORDER BY issued_at DESC, id",
             )?
             .query_map([], |r| {
@@ -244,6 +245,7 @@ impl QueryService<'_> {
                     "provider": r.get::<_, Option<String>>(3)?, "language": r.get::<_, Option<String>>(4)?,
                     "pages": r.get::<_, Option<i64>>(5)?, "raw_id": raw_id, "title": r.get::<_, Option<String>>(7)?,
                     "results": r.get::<_, i64>(8)?, "pending_review": r.get::<_, i64>(9)?,
+                    "details": parse_json(r.get(10)?),
                     "citations": [{ "record_id": id, "source": "documents", "raw_id": raw_id }],
                 }))
             })?
@@ -258,7 +260,7 @@ impl QueryService<'_> {
             .conn
             .query_row(
                 "SELECT d.id, d.raw_id, d.doc_type, d.issued_at, d.provider_id, d.language, d.pages, d.text,
-                        d.provider_name, d.title, d.ocr_engine, d.extractor, v.results, v.pending_review
+                        d.provider_name, d.title, d.ocr_engine, d.extractor, v.results, v.pending_review, d.details
                  FROM documents d JOIN v_documents v ON v.id = d.id WHERE d.id = ?1",
                 [id],
                 |r| {
@@ -271,6 +273,7 @@ impl QueryService<'_> {
                             "title": r.get::<_, Option<String>>(9)?, "ocr_engine": r.get::<_, Option<String>>(10)?,
                             "extractor": r.get::<_, Option<String>>(11)?, "results": r.get::<_, i64>(12)?,
                             "pending_review": r.get::<_, i64>(13)?,
+                            "details": parse_json(r.get(14)?),
                         }),
                         r.get::<_, Option<String>>(7)?,
                     ))
@@ -340,7 +343,7 @@ impl QueryService<'_> {
 
 const REVIEW_SELECT: &str = "SELECT o.id, o.code_system, o.code, c.display, o.label, o.value_num, o.value_text, o.unit,
         o.ref_low, o.ref_high, o.ref_text, o.flag, o.local_date, o.document_id, o.raw_id, o.page, o.bbox,
-        o.confidence, o.status, o.review, o.extracted, d.provider_name, d.issued_at
+        o.confidence, o.status, o.review, o.extracted, d.provider_name, d.issued_at, o.panel
  FROM observations o
  LEFT JOIN codes c ON c.code = o.code
  LEFT JOIN documents d ON d.id = o.document_id";
@@ -360,6 +363,7 @@ fn review_json(r: &Row<'_>) -> rusqlite::Result<Value> {
         "code": r.get::<_, String>(2)?,
         "display": r.get::<_, Option<String>>(3)?,
         "analyte_name_as_printed": r.get::<_, Option<String>>(4)?,
+        "panel_as_printed": r.get::<_, Option<String>>(23)?,
         "value": r.get::<_, Option<f64>>(5)?,
         "value_text": r.get::<_, Option<String>>(6)?,
         "unit": r.get::<_, Option<String>>(7)?,

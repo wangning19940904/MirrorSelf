@@ -7,17 +7,27 @@
 //! [`crate::labs`]. Confidence is the weakest of the row's parts: a value
 //! from a PDF text layer is exact; a value read by OCR is trusted when the
 //! second, English-only recognition pass read the same number.
+//!
+//! Besides printed reports this reads what people actually have on their
+//! phones: screenshots of a clinic's app. Those list the reference range
+//! before the value, glue the unit to the number (`3.86mmol/l`), wrap long
+//! names and ranges onto a second line, and sometimes show a row with no
+//! value at all. A screenshot of an imaging viewer has no lab rows; its
+//! overlay gives the study's date and where it was done.
 
 use chrono::NaiveDate;
 
-use super::{LabExtraction, LabResult, OcrDocument, OcrLine, OcrPage, ReportInfo};
-use crate::labs::{self, NameMatch, RefRange};
+use super::{BlankRow, ImagingStudy, LabExtraction, LabResult, OcrDocument, OcrLine, OcrPage, ReportInfo};
+use crate::labs::{self, Analyte, NameMatch, RefRange};
 
 #[derive(Debug, Clone)]
 struct Cell {
     text: String,
     bbox: [f64; 4],
     conf: f64,
+    /// Position in its row: the left edge, unless [`unwrap`] placed the cell
+    /// after the line it continues.
+    x: f64,
 }
 
 impl Cell {
@@ -38,19 +48,60 @@ const MAX_NAME: usize = 48;
 /// Longest printed name accepted for an analyte without a LOINC mapping.
 const MAX_UNKNOWN_NAME: usize = 32;
 
+/// Longest panel title kept (it is untrusted document text).
+const MAX_PANEL: usize = 80;
+
+/// What the rows above say about the rows that follow.
+#[derive(Debug, Default)]
+struct Table {
+    /// The header puts the reference range left of the value.
+    ref_first: bool,
+    specimen: Specimen,
+    /// The title the rows sit under: `血脂二号（TG、TC、HDL、LDL）`.
+    panel: Option<String>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+enum Specimen {
+    #[default]
+    Blood,
+    Urine,
+    /// Stool and anything else whose `红细胞` is not a blood count.
+    Other,
+}
+
 pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
     let mut results = Vec::new();
+    // Rows without a value, each with its place among all rows read, and
+    // the same place for every result: OCR may make something up for one
+    // empty cell of a table that shows no values, and that row belongs
+    // back between its neighbours.
+    let mut blank: Vec<(usize, BlankRow)> = Vec::new();
+    let mut result_order: Vec<usize> = Vec::new();
+    let mut panels: Vec<String> = Vec::new();
     let mut dates: Vec<(u8, NaiveDate)> = Vec::new();
     let mut provider = None;
-    let mut urine = false;
+    let mut table = Table::default();
+    let mut viewer = Viewer::default();
+    let mut screenshot = false;
     let mut cjk = 0usize;
     let mut latin = 0usize;
 
     for page in &ocr.pages {
         let exact = page.source == "text_layer";
         let alt = page.alt_lines.as_deref().map(cells).unwrap_or_default();
-        let rows = group_rows(cells(&page.lines));
-        for (i, row) in rows.iter().enumerate() {
+        if page.page == 1 {
+            provider = find_provider(page);
+        }
+        screenshot |= !exact && ocr.pages.len() == 1 && has_status_bar(page);
+        for line in &page.lines {
+            viewer.read(&line.text);
+        }
+        // A title does not carry over a page break: the next page's rows
+        // would sit under whatever was printed last on this one.
+        table.panel = None;
+        let mut loose_title: Option<String> = None;
+        for row in &group_rows(line_cells(&page.lines)) {
             let text = row.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
             for ch in text.chars() {
                 if is_cjk(ch) {
@@ -62,31 +113,85 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
             if let Some(d) = labelled_date(&text) {
                 dates.push(d);
             }
-            if page.page == 1 && i < 6 && provider.is_none() && looks_like_provider(&text) {
-                provider = Some(labs::fold(&text).trim().to_string());
-            }
-            match parse_row(row) {
-                Row::Section(title) => urine = is_urine_section(&title),
-                Row::Result(r) => {
-                    if let Some(res) = build(&r, page, &alt, exact, urine) {
-                        results.push(res);
+            let parsed = parse_row(row, &table);
+            let above = loose_title.take();
+            match parsed {
+                Row::Header(ref_first) => {
+                    table.ref_first = ref_first;
+                    // `血脂二号 …        预览报告 〉` right above the header:
+                    // a title with a link beside it.
+                    if let Some(title) = above {
+                        table.specimen = specimen_of(&title);
+                        table.panel = Some(title);
                     }
                 }
-                Row::Other => {}
+                Row::Section(title) => {
+                    table.specimen = specimen_of(&title);
+                    table.panel = Some(title);
+                }
+                Row::Result(r) => {
+                    let built = build(&r, page, &alt, exact, &table);
+                    // A title counts as a panel once a known analyte sits
+                    // under it; anything else may be a line of prose.
+                    let known = match &built {
+                        Some(Built::Result(res)) => res.loinc.is_some(),
+                        Some(Built::Blank(b)) => b.loinc.is_some(),
+                        None => false,
+                    };
+                    if let (true, Some(p)) = (known, &table.panel) {
+                        if !panels.contains(p) {
+                            panels.push(p.clone());
+                        }
+                    }
+                    let place = result_order.len() + blank.len();
+                    match built {
+                        Some(Built::Result(res)) => {
+                            result_order.push(place);
+                            results.push(*res);
+                        }
+                        Some(Built::Blank(b)) => blank.push((place, b)),
+                        None => {}
+                    }
+                }
+                Row::Other => loose_title = leading_title(row),
             }
         }
     }
     dates.sort_by_key(|(priority, _)| *priority);
+    // A table that shows no value anywhere has none to misread: where OCR
+    // made something up for an empty cell, the row is empty like the rest.
+    if !blank.is_empty() && results.iter().all(|r: &LabResult| r.value.is_none() && r.confidence == 0.0) {
+        let emptied = results.drain(..).map(|r| BlankRow { analyte_name: r.analyte_name, loinc: r.loinc, page: r.page, panel: r.panel });
+        blank.extend(result_order.drain(..).zip(emptied));
+        blank.sort_by_key(|(place, _)| *place);
+    }
+    let blank: Vec<BlankRow> = blank.into_iter().map(|(_, b)| b).collect();
     let language = lang
         .map(str::to_string)
         .or_else(|| Some(if cjk * 4 >= latin.max(1) { "zh" } else { "en" }.to_string()));
+    let study = (results.is_empty() && blank.is_empty()).then(|| viewer.study()).flatten();
+    let kind = if study.is_some() {
+        Some("imaging_study")
+    } else if !results.is_empty() || !blank.is_empty() {
+        Some("lab_report")
+    } else {
+        None
+    };
+    if let Some(facility) = study.as_ref().and_then(|s| s.facility.clone()) {
+        provider = Some(facility);
+    }
     LabExtraction {
         report: ReportInfo {
             issued_at: dates.first().map(|(_, d)| d.to_string()),
             provider,
             language,
+            kind: kind.map(str::to_string),
+            capture: screenshot.then(|| "screenshot".to_string()),
+            panels,
+            study,
         },
         results,
+        blank,
     }
 }
 
@@ -94,31 +199,155 @@ fn is_cjk(c: char) -> bool {
     ('\u{4E00}'..='\u{9FFF}').contains(&c)
 }
 
-/// OCR lines → word cells, splitting lines that came without word boxes.
-fn cells(lines: &[OcrLine]) -> Vec<Cell> {
+/// OCR lines → word cells per line, splitting lines that came without word
+/// boxes.
+fn line_cells(lines: &[OcrLine]) -> Vec<Vec<Cell>> {
     let mut out = Vec::new();
     for line in lines {
+        let mut cells = Vec::new();
         if !line.words.is_empty() {
-            out.extend(line.words.iter().filter(|w| !w.text.trim().is_empty()).map(|w| Cell {
+            cells.extend(line.words.iter().filter(|w| !w.text.trim().is_empty()).map(|w| Cell {
                 text: w.text.trim().to_string(),
                 bbox: w.bbox,
                 conf: w.confidence,
+                x: w.bbox[0],
             }));
-            continue;
+        } else {
+            let parts: Vec<&str> = line.text.split_whitespace().collect();
+            let total: usize = parts.iter().map(|p| p.chars().count() + 1).sum();
+            let width = line.bbox[2] - line.bbox[0];
+            let mut x = line.bbox[0];
+            for p in parts {
+                let w = width * (p.chars().count() + 1) as f64 / total.max(1) as f64;
+                cells.push(Cell { text: p.to_string(), bbox: [x, line.bbox[1], x + w, line.bbox[3]], conf: line.confidence, x });
+                x += w;
+            }
         }
-        let parts: Vec<&str> = line.text.split_whitespace().collect();
-        let total: usize = parts.iter().map(|p| p.chars().count() + 1).sum();
-        let width = line.bbox[2] - line.bbox[0];
-        let mut x = line.bbox[0];
-        for p in parts {
-            let w = width * (p.chars().count() + 1) as f64 / total.max(1) as f64;
-            out.push(Cell {
-                text: p.to_string(),
-                bbox: [x, line.bbox[1], x + w, line.bbox[3]],
-                conf: line.confidence,
-            });
-            x += w;
+        if !cells.is_empty() {
+            out.push(cells);
         }
+    }
+    out
+}
+
+fn cells(lines: &[OcrLine]) -> Vec<Cell> {
+    line_cells(lines).into_iter().flatten().collect()
+}
+
+fn union(a: &[f64; 4], b: &[f64; 4]) -> [f64; 4] {
+    [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])]
+}
+
+/// Puts table cells that wrap onto a second line back on one row.
+///
+/// In an app's result card a long name or range takes two lines while the
+/// other cells sit centred beside them:
+///
+/// ```text
+/// 低密度脂蛋白胆固
+///                    0.00-3.37 mmol/l    3.05mmol/l
+/// 醇 LDL-C
+/// ```
+///
+/// Read line by line that is three rows and no result. The two stacked
+/// lines are one cell when something sits level with the gap between them
+/// (in another column), every line level with the upper one continues in a
+/// line level with the lower one, and the two levels are not two complete
+/// rows of their own (each with a value).
+fn unwrap(lines: Vec<Vec<Cell>>, slope: f64) -> Vec<Cell> {
+    struct Block {
+        cells: Vec<Cell>,
+        bbox: [f64; 4],
+        cy: f64,
+        valued: bool,
+    }
+    let blocks: Vec<Block> = lines
+        .into_iter()
+        .map(|cells| {
+            let bbox = cells.iter().skip(1).fold(cells[0].bbox, |b, c| union(&b, &c.bbox));
+            let cy = (bbox[1] + bbox[3]) / 2.0 - slope * (bbox[0] + bbox[2]) / 2.0;
+            let valued = cells.iter().any(|c| matches!(classify(&c.text), Tok::Num(_) | Tok::NumFlag(..) | Tok::NumUnit(..)));
+            Block { cells, bbox, cy, valued }
+        })
+        .collect();
+    let h = |b: &Block| (b.bbox[3] - b.bbox[1]).max(1.0);
+    let w = |b: &Block| (b.bbox[2] - b.bbox[0]).max(1.0);
+    let overlap = |a: &Block, b: &Block| a.bbox[2].min(b.bbox[2]) - a.bbox[0].max(b.bbox[0]);
+    // `b` is the line right below `a` in the same column.
+    let stacked = |a: &Block, b: &Block| {
+        let (d, low) = (b.cy - a.cy, h(a).min(h(b)));
+        let gap = d - (h(a) + h(b)) / 2.0;
+        d > 0.0 && d < 1.8 * h(a).max(h(b)) && gap < 0.8 * low && gap > -0.3 * low && overlap(a, b) >= 0.6 * w(a).min(w(b))
+    };
+
+    /// One wrapped row: each upper line with the line that continues it,
+    /// and the lines level with the gap between them.
+    struct Wrapped {
+        pairs: Vec<(usize, usize)>,
+        middle: Vec<usize>,
+    }
+    let n = blocks.len();
+    let mut taken = vec![false; n];
+    let mut groups: Vec<Wrapped> = Vec::new();
+    for a in 0..n {
+        for b in 0..n {
+            if a == b || taken[a] || taken[b] || !stacked(&blocks[a], &blocks[b]) {
+                continue;
+            }
+            let d = blocks[b].cy - blocks[a].cy;
+            let level = |of: usize| (0..n).filter(|&i| (blocks[i].cy - blocks[of].cy).abs() < 0.25 * h(&blocks[of])).collect::<Vec<_>>();
+            let (upper, lower) = (level(a), level(b));
+            let middle: Vec<usize> =
+                (0..n).filter(|&i| blocks[i].cy > blocks[a].cy + 0.25 * d && blocks[i].cy < blocks[b].cy - 0.25 * d).collect();
+            let mut pairs = Vec::new();
+            let mut used = vec![false; lower.len()];
+            for &u in &upper {
+                let found = lower.iter().enumerate().find(|(k, &l)| !used[*k] && stacked(&blocks[u], &blocks[l]));
+                if let Some((k, &l)) = found {
+                    used[k] = true;
+                    pairs.push((u, l));
+                }
+            }
+            let wrapped = pairs.len() == upper.len()
+                && pairs.len() == lower.len()
+                && !middle.is_empty()
+                && upper.iter().chain(&lower).chain(&middle).all(|&i| !taken[i])
+                && middle.iter().all(|&m| upper.iter().chain(&lower).all(|&x| overlap(&blocks[m], &blocks[x]) <= 0.0))
+                && !(upper.iter().any(|&i| blocks[i].valued) && lower.iter().any(|&i| blocks[i].valued));
+            if wrapped {
+                for &i in upper.iter().chain(&lower).chain(&middle) {
+                    taken[i] = true;
+                }
+                groups.push(Wrapped { pairs, middle });
+            }
+        }
+    }
+
+    let mut out: Vec<Cell> = blocks.iter().enumerate().filter(|(i, _)| !taken[*i]).flat_map(|(_, b)| b.cells.clone()).collect();
+    for Wrapped { pairs, middle } in groups {
+        let all = pairs.iter().flat_map(|(u, l)| [*u, *l]).chain(middle.iter().copied());
+        let bbox = all.map(|i| blocks[i].bbox).reduce(|a, b| union(&a, &b)).expect("a group has lines");
+        for (u, l) in pairs {
+            let (first, second) = (&blocks[u].cells, &blocks[l].cells);
+            let mut joined: Vec<Cell> = first.clone();
+            let mut rest = second.iter();
+            // A word broken across the lines (`…胆固` / `醇 LDL-C`) is one word.
+            let broken = first.last().and_then(|c| c.text.chars().last()).is_some_and(is_cjk)
+                && second.first().and_then(|c| c.text.chars().next()).is_some_and(is_cjk);
+            if broken {
+                let (tail, head) = (joined.last_mut().expect("a line has cells"), rest.next().expect("a line has cells"));
+                *tail = join(tail, head);
+            }
+            joined.extend(rest.cloned());
+            let left = blocks[u].bbox[0].min(blocks[l].bbox[0]);
+            for (k, mut c) in joined.into_iter().enumerate() {
+                // The whole row's height, so the row groups around its middle.
+                c.bbox = [c.bbox[0], bbox[1], c.bbox[2], bbox[3]];
+                c.x = left + k as f64 * 1e-3;
+                out.push(c);
+            }
+        }
+        out.extend(middle.iter().flat_map(|&m| blocks[m].cells.clone()));
     }
     out
 }
@@ -145,8 +374,9 @@ fn skew(cells: &[Cell]) -> f64 {
     slopes[slopes.len() / 2].clamp(-0.1, 0.1)
 }
 
-fn group_rows(mut cells: Vec<Cell>) -> Vec<Vec<Cell>> {
-    let s = skew(&cells);
+fn group_rows(lines: Vec<Vec<Cell>>) -> Vec<Vec<Cell>> {
+    let s = skew(&lines.iter().flatten().cloned().collect::<Vec<_>>());
+    let mut cells = unwrap(lines, s);
     let key = |c: &Cell| c.cy() - s * c.cx();
     cells.sort_by(|a, b| key(a).total_cmp(&key(b)));
     let mut rows: Vec<(f64, f64, Vec<Cell>)> = Vec::new();
@@ -164,7 +394,7 @@ fn group_rows(mut cells: Vec<Cell>) -> Vec<Vec<Cell>> {
     }
     rows.into_iter()
         .map(|(_, _, mut row)| {
-            row.sort_by(|a, b| a.bbox[0].total_cmp(&b.bbox[0]));
+            row.sort_by(|a, b| a.x.total_cmp(&b.x));
             merge_cells(row)
         })
         .collect()
@@ -179,11 +409,7 @@ fn is_dash(s: &str) -> bool {
 }
 
 fn join(a: &Cell, b: &Cell) -> Cell {
-    Cell {
-        text: format!("{}{}", a.text, b.text),
-        bbox: [a.bbox[0].min(b.bbox[0]), a.bbox[1].min(b.bbox[1]), a.bbox[2].max(b.bbox[2]), a.bbox[3].max(b.bbox[3])],
-        conf: a.conf.min(b.conf),
-    }
+    Cell { text: format!("{}{}", a.text, b.text), bbox: union(&a.bbox, &b.bbox), conf: a.conf.min(b.conf), x: a.x.min(b.x) }
 }
 
 /// Re-joins ranges and units that OCR split into several words
@@ -226,6 +452,8 @@ enum Tok {
     Text,
     Num(f64),
     NumFlag(f64, String),
+    /// A value with its unit attached, and sometimes its flag: `0.875mmol/l↓`.
+    NumUnit(f64, String, Option<String>),
     Flag(String),
     Unit,
     Range(RefRange),
@@ -233,12 +461,18 @@ enum Tok {
     Garbled,
 }
 
-/// A number with its flag attached: `3.60↑`, `↓98`, `5.9H`. OCR often reads
-/// an attached `↑` as `个` or `T`; those count as `↑` (the flag-range check in
-/// validation catches a wrong guess).
+/// A number with its flag attached: `3.60↑`, `↓98`, `5.9H`, `2.71(H)`. OCR
+/// often reads an attached `↑` as `个` or `T`; those count as `↑` (the
+/// flag-range check in validation catches a wrong guess).
 fn number_with_flag(t: &str) -> Option<(f64, String)> {
     let t = labs::fold(t);
     let t = t.trim();
+    if let Some((head, tail)) = t.rsplit_once('(') {
+        let inner = tail.strip_suffix(')').unwrap_or_default().trim();
+        if labs::flag_direction(inner).is_some() {
+            return labs::parse_number(head.trim()).map(|v| (v, inner.to_string()));
+        }
+    }
     for (printed, flag) in [("个", "↑"), ("T", "↑")] {
         if let Some(rest) = t.strip_suffix(printed) {
             if let Some(v) = labs::parse_number(rest.trim()) {
@@ -263,11 +497,46 @@ fn number_with_flag(t: &str) -> Option<(f64, String)> {
     None
 }
 
+/// `3.86mmol/l`, `0.875mmol/l↓`: value, unit as printed, attached flag.
+fn number_unit(t: &str) -> Option<(f64, String, Option<String>)> {
+    let t = labs::fold(t);
+    let t = t.trim();
+    for flag in ["↑", "↓"] {
+        if let Some(rest) = t.strip_suffix(flag) {
+            return labs::split_number_unit(rest).map(|(v, u)| (v, u, Some(flag.to_string())));
+        }
+    }
+    labs::split_number_unit(t).map(|(v, u)| (v, u, None))
+}
+
+/// `-mmol/l`: the unit of a range the report left empty.
+fn dash_unit(t: &str) -> bool {
+    labs::fold(t).trim().strip_prefix('-').is_some_and(|u| labs::normalize_unit(u).is_some())
+}
+
+/// `1.72-`: a number followed by the dash that stands for "no unit".
+fn dash_number(t: &str) -> Option<f64> {
+    labs::fold(t).trim().strip_suffix('-').and_then(labs::parse_number)
+}
+
+/// Any printed form of a single value.
+fn numeric(t: &str) -> Option<f64> {
+    labs::parse_number(t)
+        .or_else(|| number_with_flag(t).map(|(v, _)| v))
+        .or_else(|| number_unit(t).map(|(v, _, _)| v))
+        .or_else(|| dash_number(t))
+}
+
 /// Mostly digits but not a number: `3.6O`, `6.2l`.
 fn garbled_number(t: &str) -> bool {
     let n = t.chars().count();
     let digits = t.chars().filter(|c| c.is_ascii_digit() || *c == '.' || *c == ',').count();
     t.chars().any(|c| c.is_ascii_digit()) && !t.chars().any(is_cjk) && digits * 10 >= n * 6
+}
+
+/// Half of a parenthesis: `(10` and `Items)` in `Urinalysis (10 Items)`.
+fn half_parenthesis(t: &str) -> bool {
+    (t.starts_with('(') && !t.contains(')')) || (t.ends_with(')') && !t.contains('('))
 }
 
 fn classify(text: &str) -> Tok {
@@ -276,15 +545,19 @@ fn classify(text: &str) -> Tok {
     if labs::is_qualitative_text(t) {
         Tok::Qual
     } else if labs::is_flag(t) {
-        Tok::Flag(t.to_string())
+        Tok::Flag(labs::strip_parens(t).to_string())
     } else if let Some(v) = labs::parse_number(t) {
         Tok::Num(v)
     } else if let Some((v, f)) = number_with_flag(t) {
         Tok::NumFlag(v, f)
-    } else if labs::normalize_unit(t).is_some() {
+    } else if labs::normalize_unit(t).is_some() || dash_unit(t) {
         Tok::Unit
     } else if let Some(r) = labs::parse_range(t) {
         Tok::Range(r)
+    } else if let Some((v, u, f)) = number_unit(t) {
+        Tok::NumUnit(v, u, f)
+    } else if half_parenthesis(t) {
+        Tok::Text
     } else if garbled_number(t) {
         Tok::Garbled
     } else {
@@ -298,6 +571,8 @@ enum Value {
     /// Qualitative (`阴性`) or censored (`<0.10`).
     Text(String),
     Unreadable(String),
+    /// The source shows the row without a value: only its unit, or a dash.
+    Blank,
 }
 
 #[derive(Debug)]
@@ -307,22 +582,94 @@ struct ResultRow<'a> {
     value_cell: Option<&'a Cell>,
     flag: Option<String>,
     unit: Option<&'a Cell>,
+    /// The unit printed attached to the value (`mmol/l` of `3.86mmol/l`).
+    glued_unit: Option<String>,
     range: Option<(RefRange, &'a Cell)>,
+    /// The row reads reference range, then value.
+    ref_first: bool,
     cells: &'a [Cell],
 }
 
 enum Row<'a> {
+    /// A table header; true when the reference range is left of the value.
+    Header(bool),
     Section(String),
     Result(ResultRow<'a>),
     Other,
 }
 
 const HEADER_WORDS: &[&str] = &[
-    "项目", "检验项目", "检查项目", "结果", "提示", "单位", "参考范围", "参考值", "参考区间", "test", "result", "flag",
-    "units", "unit", "reference", "range", "interval",
+    "项目", "检验项目", "检查项目", "项目名称", "结果", "检验值", "提示", "单位", "参考范围", "参考值", "参考区间", "test",
+    "result", "flag", "units", "unit", "reference", "range", "interval",
 ];
+const VALUE_HEADERS: &[&str] = &["检验值", "检测值", "测定值", "结果", "result", "value"];
+const RANGE_HEADERS: &[&str] = &["参考", "正常值", "reference", "ref.", "range", "interval"];
 
-fn parse_row(row: &[Cell]) -> Row<'_> {
+/// A header row names both the value and the reference column; which one
+/// comes first tells how to read the rows below it.
+fn header_layout(row: &[Cell]) -> Option<bool> {
+    if row.len() > 8 || row.iter().any(|c| c.text.chars().any(|ch| ch.is_ascii_digit() || ch == ':' || ch == '：')) {
+        return None;
+    }
+    let column = |words: &[&str]| {
+        row.iter()
+            .find(|c| {
+                let t = labs::fold(&c.text).to_lowercase();
+                t.chars().count() <= 16 && words.iter().any(|w| t.contains(w))
+            })
+            .map(Cell::cx)
+    };
+    let (value, range) = (column(VALUE_HEADERS)?, column(RANGE_HEADERS)?);
+    Some(range < value)
+}
+
+/// Whether the cells follow each other like the words of one line (rather
+/// than sitting in separate columns).
+fn contiguous(row: &[Cell]) -> bool {
+    row.windows(2).all(|w| w[1].bbox[0] - w[0].bbox[2] < 1.2 * w[0].h().max(w[1].h()))
+}
+
+/// The row as a section or panel title, if it reads like one.
+fn title(row: &[Cell]) -> Option<String> {
+    let folded = labs::fold(&row.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ")).trim().to_string();
+    let is_header = row.iter().all(|c| HEADER_WORDS.contains(&labs::fold(&c.text).to_lowercase().trim()));
+    if folded.contains(':') || is_header {
+        return None;
+    }
+    // A title is not a sentence.
+    if folded.ends_with(['.', '。', ',', '，', ';', '；']) {
+        return None;
+    }
+    let chars = folded.chars().count();
+    let short = row.len() <= 2 && chars <= 16;
+    let one_line = contiguous(row) && row.len() <= 8 && chars <= MAX_PANEL;
+    (short || one_line).then_some(folded)
+}
+
+/// The text a row starts with, when the row is not a title by itself:
+/// `血脂二号（TG、TC、HDL、LDL）` with a `预览报告 〉` link at the far right.
+fn leading_title(row: &[Cell]) -> Option<String> {
+    let run = row.windows(2).position(|w| !contiguous(w)).map_or(row.len(), |i| i + 1);
+    let lead = &row[..run];
+    (run < row.len() && lead.iter().all(|c| matches!(classify(&c.text), Tok::Text))).then(|| title(lead)).flatten()
+}
+
+fn specimen_of(title: &str) -> Specimen {
+    let t = title.to_lowercase();
+    if (t.contains('尿') && (t.contains("常规") || t.contains("分析") || t.contains("检查"))) || t.contains("urin") {
+        Specimen::Urine
+    } else if t.contains('粪') || t.contains("大便") || t.contains("便常规") || t.contains("stool") || t.contains("fecal") || t.contains("faecal")
+    {
+        Specimen::Other
+    } else {
+        Specimen::Blood
+    }
+}
+
+fn parse_row<'a>(row: &'a [Cell], table: &Table) -> Row<'a> {
+    if let Some(ref_first) = header_layout(row) {
+        return Row::Header(ref_first);
+    }
     let toks: Vec<Tok> = row.iter().map(|c| classify(&c.text)).collect();
     let mut i = 0;
     let mut name = Vec::new();
@@ -335,12 +682,10 @@ fn parse_row(row: &[Cell]) -> Row<'_> {
     }
     let joined = name.join(" ");
     if i == row.len() {
-        let folded = labs::fold(&joined);
-        let is_header = name.iter().all(|w| HEADER_WORDS.contains(&labs::fold(w).to_lowercase().trim()));
-        if !is_header && name.len() <= 2 && folded.chars().count() <= 16 && !folded.contains(':') {
-            return Row::Section(folded);
-        }
-        return Row::Other;
+        return title(row).map_or(Row::Other, Row::Section);
+    }
+    if reference_first(&toks[i..], &row[i..], table) {
+        return parse_reference_first(row, &toks, joined, i);
     }
 
     let mut flag = None;
@@ -353,10 +698,16 @@ fn parse_row(row: &[Cell]) -> Row<'_> {
         }
     }
     let Some(tok) = toks.get(i) else { return Row::Other };
+    let mut glued_unit = None;
     let (value, value_cell) = match tok {
         Tok::Num(v) => (Value::Num(*v), Some(&row[i])),
         Tok::NumFlag(v, f) => {
             flag = Some(f.clone());
+            (Value::Num(*v), Some(&row[i]))
+        }
+        Tok::NumUnit(v, u, f) => {
+            flag = f.clone().or(flag);
+            glued_unit = Some(u.clone());
             (Value::Num(*v), Some(&row[i]))
         }
         Tok::Qual => (Value::Text(labs::fold(&row[i].text).trim().to_string()), Some(&row[i])),
@@ -376,7 +727,7 @@ fn parse_row(row: &[Cell]) -> Row<'_> {
     for (tok, cell) in toks[i..].iter().zip(&row[i..]) {
         match tok {
             Tok::Flag(f) if flag.is_none() => flag = Some(f.clone()),
-            Tok::Unit if unit.is_none() => unit = Some(cell),
+            Tok::Unit if unit.is_none() && glued_unit.is_none() => unit = Some(cell),
             Tok::Range(r) => range = Some((r.clone(), cell)),
             Tok::Qual if matches!(value, Value::Text(_)) => {
                 range = labs::parse_range(&cell.text).map(|r| (r, cell));
@@ -384,12 +735,90 @@ fn parse_row(row: &[Cell]) -> Row<'_> {
             _ => {}
         }
     }
-    Row::Result(ResultRow { name: joined, value, value_cell, flag, unit, range, cells: row })
+    Row::Result(ResultRow { name: joined, value, value_cell, flag, unit, glued_unit, range, ref_first: false, cells: row })
 }
 
-fn is_urine_section(title: &str) -> bool {
-    let t = title.to_lowercase();
-    (t.contains('尿') && (t.contains("常规") || t.contains("分析") || t.contains("检查"))) || t.contains("urin")
+/// Whether the cells after the name read reference range, then value. The
+/// header says so, or the row does: a range followed by a number, or a range
+/// and two units with no number (a row shown without its value).
+fn reference_first(toks: &[Tok], cells: &[Cell], table: &Table) -> bool {
+    if table.ref_first {
+        return true;
+    }
+    let one_sided = match &toks[0] {
+        Tok::Range(r) => r.low.is_none() || r.high.is_none(),
+        Tok::Unit if dash_unit(&cells[0].text) => false,
+        _ => return false,
+    };
+    let later = toks[1..].iter().zip(&cells[1..]);
+    // `<0.05 IU/mL 0.05` is a censored value and its cut-off, so after a
+    // one-sided range only a value with its own unit counts.
+    let value_follows = later.clone().any(|(t, c)| match t {
+        Tok::NumUnit(..) => true,
+        Tok::Num(_) | Tok::NumFlag(..) => !one_sided,
+        Tok::Garbled => !one_sided && dash_number(&c.text).is_some(),
+        _ => false,
+    });
+    let no_value = !later.clone().any(|(t, _)| matches!(t, Tok::Num(_) | Tok::NumFlag(..) | Tok::NumUnit(..) | Tok::Garbled));
+    value_follows || (no_value && toks.iter().filter(|t| matches!(t, Tok::Unit)).count() >= 2)
+}
+
+/// Reads `name | reference range and its unit | value, unit and flag`.
+fn parse_reference_first<'a>(row: &'a [Cell], toks: &[Tok], name: String, start: usize) -> Row<'a> {
+    let mut range: Option<(RefRange, &Cell)> = None;
+    let mut censored: Option<(RefRange, &Cell)> = None;
+    let mut value: Option<(f64, &Cell)> = None;
+    let mut glued_unit = None;
+    let mut flag = None;
+    let mut garbled: Option<&Cell> = None;
+    let mut quals: Vec<&Cell> = Vec::new();
+    // Units before the value belong to the range; one after it to the value.
+    let (mut range_units, mut value_unit): (Vec<&Cell>, Option<&Cell>) = (Vec::new(), None);
+    for (tok, cell) in toks[start..].iter().zip(&row[start..]) {
+        match tok {
+            Tok::Range(r) if range.is_none() && value.is_none() => range = Some((r.clone(), cell)),
+            Tok::Range(r) if value.is_none() && (r.low.is_none() || r.high.is_none()) => censored = Some((r.clone(), cell)),
+            Tok::Num(v) if value.is_none() => value = Some((*v, cell)),
+            Tok::NumFlag(v, f) if value.is_none() => {
+                value = Some((*v, cell));
+                flag = Some(f.clone());
+            }
+            Tok::NumUnit(v, u, f) if value.is_none() => {
+                value = Some((*v, cell));
+                glued_unit = Some(u.clone());
+                flag = f.clone().or(flag);
+            }
+            Tok::Garbled if value.is_none() => match dash_number(&cell.text) {
+                Some(v) => value = Some((v, cell)),
+                None => garbled = Some(cell),
+            },
+            Tok::Unit if value.is_some() => value_unit = value_unit.or(Some(cell)),
+            Tok::Unit => range_units.push(cell),
+            Tok::Flag(f) => flag = Some(f.clone()),
+            Tok::Qual => quals.push(cell),
+            _ => {}
+        }
+    }
+    let dash = |c: &Cell| labs::fold(&c.text).trim() == "-";
+    let (value, value_cell) = if let Some((v, cell)) = value {
+        (Value::Num(v), Some(cell))
+    } else if let Some((r, cell)) = censored {
+        (Value::Text(r.text), Some(cell))
+    } else if let Some(cell) = quals.last().copied().filter(|c| !dash(c)) {
+        // `阴性 | 阴性`: the first is the reference, the last the result.
+        if range.is_none() && quals.len() >= 2 {
+            range = labs::parse_range(&quals[0].text).map(|r| (r, quals[0]));
+        }
+        (Value::Text(labs::fold(&cell.text).trim().to_string()), Some(cell))
+    } else if let Some(cell) = garbled {
+        (Value::Unreadable(cell.text.clone()), Some(cell))
+    } else if range_units.len() >= 2 || quals.last().is_some_and(|c| dash(c)) {
+        (Value::Blank, None)
+    } else {
+        (Value::Unreadable(String::new()), None)
+    };
+    let unit = if glued_unit.is_some() { None } else { value_unit.or(range_units.first().copied()) };
+    Row::Result(ResultRow { name, value, value_cell, flag, unit, glued_unit, range, ref_first: true, cells: row })
 }
 
 /// Second-pass cells at the same spot as `cell`, left to right.
@@ -434,9 +863,7 @@ fn decimals(s: &str) -> usize {
 }
 
 fn read_number(s: &str) -> Option<u64> {
-    labs::parse_number(s)
-        .or_else(|| number_with_flag(s).map(|(v, _)| v))
-        .map(|v| (v * 1e6).round() as u64)
+    numeric(s).map(|v| (v * 1e6).round() as u64)
 }
 
 fn read_range(s: &str) -> Option<(Option<u64>, Option<u64>)> {
@@ -458,17 +885,77 @@ fn checked(cell: &Cell, exact: bool, agreement: Option<bool>) -> f64 {
     }
 }
 
-fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bool) -> Option<LabResult> {
+/// Footnote marks labs put after a name: `谷丙转氨酶 ALT★*`.
+fn without_marks(name: &str) -> String {
+    let cleaned: String = labs::fold(name).chars().filter(|c| !matches!(c, '★' | '☆' | '▲' | '△' | '※')).collect();
+    cleaned
+        .split(' ')
+        .map(|w| w.trim_end_matches('*'))
+        .filter(|w| !w.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
+/// `总胆红素TBIL` → (`总胆红素`, `TBIL`): the Chinese name and the
+/// abbreviation printed after it, with or without a space between.
+fn split_scripts(name: &str) -> Option<(String, String)> {
+    let chars: Vec<(usize, char)> = name.char_indices().collect();
+    let last_cjk = chars.iter().rposition(|(_, c)| is_cjk(*c))?;
+    let (at, c) = chars[last_cjk];
+    let (head, tail) = name.split_at(at + c.len_utf8());
+    tail.chars().any(|c| c.is_ascii_alphabetic()).then(|| (head.trim().to_string(), tail.trim().to_string()))
+}
+
+/// Maps a printed name to an analyte: the whole name, then its parts
+/// (`白细胞计数 WBC`, `总胆红素TBIL`). A part that is a known name counts
+/// before a near miss of the whole. When the parts name different analytes
+/// (`单核细胞 MONO#`: the Chinese name alone is the percentage, the
+/// abbreviation the count), the one the printed unit fits wins.
+fn match_printed(name: &str, urine: bool, unit_fits: impl Fn(&Analyte) -> bool) -> Option<(&'static Analyte, NameMatch)> {
+    let whole = labs::match_name(name, urine);
+    let mut parts: Vec<String> = Vec::new();
+    if let Some((head, tail)) = split_scripts(name) {
+        parts.extend([head, tail]);
+    }
+    let words: Vec<&str> = name.split(' ').collect();
+    if (2..=3).contains(&words.len()) {
+        parts.extend(words.iter().map(|w| w.to_string()));
+    }
+    let matches: Vec<_> = whole.into_iter().chain(parts.iter().filter_map(|p| labs::match_name(p, urine))).collect();
+    let exact: Vec<&'static Analyte> = matches.iter().filter(|(_, m)| *m == NameMatch::Exact).map(|(a, _)| *a).collect();
+    match exact.iter().find(|a| unit_fits(a)).or(exact.first()) {
+        Some(a) => Some((*a, NameMatch::Exact)),
+        None => matches.first().copied(),
+    }
+}
+
+enum Built {
+    Result(Box<LabResult>),
+    Blank(BlankRow),
+}
+
+fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &Table) -> Option<Built> {
     // Remarks and instructions are never lab rows, whatever words they contain.
-    let length = labs::fold(&r.name).chars().count();
+    let name = without_marks(&r.name);
+    let length = name.chars().count();
     if length > MAX_NAME {
         return None;
     }
-    // `白细胞计数 WBC` (name and abbreviation columns): the whole name, then each part.
-    let matched = labs::match_name(&r.name, urine).or_else(|| {
-        let parts: Vec<&str> = r.name.split(' ').collect();
-        (2..=3).contains(&parts.len()).then(|| parts.iter().find_map(|p| labs::match_name(p, urine))).flatten()
-    });
+    let unit_fits = |a: &Analyte| {
+        let printed = r.glued_unit.as_deref().or(r.unit.map(|c| c.text.as_str()));
+        printed.and_then(labs::normalize_unit).is_some_and(|u| a.factor(u).is_some())
+    };
+    let matched = match table.specimen {
+        Specimen::Blood => match_printed(&name, false, unit_fits),
+        // In a urinalysis `白细胞 neg` is not a blood count. A blood analyte
+        // only counts there with a unit of its own, which a dipstick row
+        // never has (a missed section title must not hide blood results).
+        Specimen::Urine => match_printed(&name, true, unit_fits).filter(|(a, _)| a.urine || unit_fits(a)),
+        Specimen::Other => None,
+    };
+    // An unknown name needs a unit column or a range to count as a lab row.
+    // A unit glued to a number is not enough: `腰臀比偏高 31.0%` is a
+    // sentence from the summary page.
     if matched.is_none() && (r.unit.is_none() && r.range.is_none() || length > MAX_UNKNOWN_NAME) {
         return None;
     }
@@ -478,6 +965,10 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
         None => 0.5,
     };
     let analyte = matched.map(|(a, _)| a);
+    let panel: Option<String> = table.panel.as_ref().map(|p| p.chars().take(MAX_PANEL).collect());
+    if matches!(r.value, Value::Blank) {
+        return Some(Built::Blank(BlankRow { analyte_name: name.chars().take(80).collect(), loinc: analyte.map(|a| a.loinc.to_string()), page: page.page, panel }));
+    }
     if matches!(&r.value, Value::Unreadable(t) if t.is_empty()) && analyte.is_none() {
         return None;
     }
@@ -487,10 +978,12 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
         Value::Num(v) => {
             let cell = r.value_cell.expect("numeric values have a cell");
             let mut c = checked(cell, exact, agrees(cell, alt, read_number));
-            // `5.77↑` read as `5.771`: more decimals than the printed range
-            // suggests an attached flag that OCR turned into a digit.
+            // `5.77↑` read as `5.771`: a digit or two more than the printed
+            // range suggests an attached flag that OCR turned into a digit.
+            // (Many more is an unrounded ratio, printed as computed.)
             let range_decimals = r.range.as_ref().map_or(2, |(rr, _)| decimals(&rr.text));
-            if !exact && decimals(&cell.text) >= 3 && decimals(&cell.text) > range_decimals + 1 {
+            let extra = decimals(&cell.text).saturating_sub(range_decimals);
+            if !exact && decimals(&cell.text) >= 3 && (2..=3).contains(&extra) {
                 c = c.min(0.6);
             }
             (Some(*v), None, c)
@@ -508,6 +1001,12 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
                 None
             } else {
                 let start = if t.is_empty() { name_end } else { r.value_cell.map_or(name_end, |c| c.bbox[0] - 1.0) };
+                // With the range first, the value is right of everything read.
+                let (start, first) = if r.ref_first && t.is_empty() {
+                    (r.cells.iter().fold(name_end, |x, c| x.max(c.bbox[2])), f64::INFINITY)
+                } else {
+                    (start, first)
+                };
                 in_band(r.cells, alt, start, first).find_map(|c| {
                     labs::parse_number(&c.text).or_else(|| number_with_flag(&c.text).map(|(v, _)| v)).map(|v| (v, c.conf))
                 })
@@ -517,13 +1016,14 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
                 None => (None, (!t.is_empty()).then(|| t.clone()), 0.0),
             }
         }
+        Value::Blank => unreachable!("blank rows returned above"),
     };
     // A unit or flag the first pass misread (`UIL` for `U/L`) or missed: the
     // English-only pass reads Latin text better. A unit is only taken from
     // it when it is valid for this analyte.
     let after = r.value_cell.map_or(r.cells[0].bbox[2], |c| c.bbox[2]);
-    let before = r.range.as_ref().map_or(f64::INFINITY, |(_, c)| c.bbox[0]);
-    let unit_text = r.unit.map(|c| c.text.trim().to_string()).or_else(|| {
+    let before = r.range.as_ref().map(|(_, c)| c.bbox[0]).filter(|x| *x > after).unwrap_or(f64::INFINITY);
+    let unit_text = r.glued_unit.clone().or_else(|| r.unit.map(|c| c.text.trim().trim_start_matches('-').to_string())).or_else(|| {
         let a = analyte.filter(|a| !a.qualitative)?;
         in_band(r.cells, alt, after, before)
             .find(|c| labs::normalize_unit(&c.text).is_some_and(|u| a.factor(u).is_some()))
@@ -541,6 +1041,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
         Some(text) => match labs::normalize_unit(text) {
             Some(u) if analyte.is_some_and(|a| a.factor(u).is_some()) => 1.0,
             Some(_) if exact => 1.0,
+            Some(_) if r.glued_unit.is_some() => r.value_cell.map_or(0.85, |c| c.conf),
             Some(_) => r.unit.map_or(0.85, |c| c.conf),
             None => 0.3,
         },
@@ -559,16 +1060,13 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
     };
     let confidence = (name_c.min(value_c).min(unit_c).min(range_c) * 100.0).round() / 100.0;
 
-    let mut bbox = r.cells[0].bbox;
-    for c in r.cells {
-        bbox = [bbox[0].min(c.bbox[0]), bbox[1].min(c.bbox[1]), bbox[2].max(c.bbox[2]), bbox[3].max(c.bbox[3])];
-    }
+    let bbox = r.cells.iter().skip(1).fold(r.cells[0].bbox, |b, c| union(&b, &c.bbox));
     let (ref_low, ref_high, ref_text) = match &r.range {
         Some((rr, _)) => (rr.low, rr.high, Some(rr.text.clone())),
         None => (None, None, None),
     };
-    Some(LabResult {
-        analyte_name: labs::fold(&r.name).trim().chars().take(80).collect(),
+    Some(Built::Result(Box::new(LabResult {
+        analyte_name: name.chars().take(80).collect(),
         loinc: analyte.map(|a| a.loinc.to_string()),
         value,
         value_text,
@@ -580,7 +1078,13 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, urine: bo
         bbox: bbox.map(|v| (v * 100.0).round() / 100.0),
         confidence,
         ref_text,
-    })
+        panel,
+        specimen: match table.specimen {
+            Specimen::Blood => None,
+            Specimen::Urine => Some("urine".to_string()),
+            Specimen::Other => Some("other".to_string()),
+        },
+    })))
 }
 
 const PROVIDER_WORDS: &[&str] = &[
@@ -593,17 +1097,111 @@ fn looks_like_provider(text: &str) -> bool {
     !t.contains(':') && find_date(&t).is_none() && PROVIDER_WORDS.iter().any(|w| t.contains(w))
 }
 
+/// The provider named at the top of the first page: the first of its
+/// topmost lines that reads like one. A line, not a row: on a cover page the
+/// clinic's name sits level with `姓名：…` in the next column.
+fn find_provider(page: &OcrPage) -> Option<String> {
+    let mut lines: Vec<&OcrLine> = page.lines.iter().collect();
+    lines.sort_by(|a, b| (a.bbox[1] + a.bbox[3]).total_cmp(&(b.bbox[1] + b.bbox[3])));
+    lines.iter().take(12).find(|l| looks_like_provider(&l.text)).map(|l| labs::fold(&l.text).trim().to_string())
+}
+
+/// `20:14` at the top left of a tall image: a phone's status bar, so the
+/// file is a screenshot. The clock is when it was captured and says nothing
+/// about the results.
+fn has_status_bar(page: &OcrPage) -> bool {
+    let clock = |t: &str| {
+        let d: Vec<char> = t.trim().chars().take(5).collect();
+        let (h, m) = match d.as_slice() {
+            [a, b, ':', c, e] => (format!("{a}{b}"), format!("{c}{e}")),
+            [a, ':', c, e, ..] => (a.to_string(), format!("{c}{e}")),
+            _ => return false,
+        };
+        h.parse::<u32>().is_ok_and(|h| h < 24) && m.parse::<u32>().is_ok_and(|m| m < 60)
+    };
+    page.height > page.width * 1.5
+        && page.lines.iter().any(|l| l.bbox[3] < page.height * 0.05 && l.bbox[0] < page.width * 0.4 && clock(&l.text))
+}
+
+/// Labels an imaging viewer overlays on a study (DICOM tags).
+const VIEWER_LABELS: &[&str] = &[
+    "检查编号", "检查时间", "窗宽", "窗位", "序列号", "图像号", "框架编号", "设备厂家", "设备型号", "层厚", "像素间距", "缩放系数",
+    "accession", "study time", "window width", "series number", "image number", "manufacturer", "slice thickness", "pixel spacing",
+];
+
+/// Longest overlay value kept (it is untrusted document text).
+const MAX_STUDY_FIELD: usize = 60;
+
+/// What an imaging viewer's overlay says about the study on screen.
+#[derive(Debug, Default)]
+struct Viewer {
+    seen: Vec<&'static str>,
+    study: ImagingStudy,
+}
+
+impl Viewer {
+    fn read(&mut self, line: &str) {
+        let folded = labs::fold(line);
+        let lower = folded.to_lowercase();
+        for label in VIEWER_LABELS {
+            if lower.contains(label) && !self.seen.contains(label) {
+                self.seen.push(label);
+            }
+        }
+        let Some((label, value)) = folded.split_once(':') else { return };
+        let (label, value) = (label.trim().to_lowercase(), value.trim());
+        if value.is_empty() {
+            return;
+        }
+        let printed = || Some(value.chars().take(MAX_STUDY_FIELD).collect::<String>());
+        let field = if label.ends_with("检查编号") || label.ends_with("accession") {
+            &mut self.study.accession
+        } else if label.ends_with("检查时间") || label.ends_with("study time") {
+            // `10:41:07`, also when OCR reads a colon as a dash.
+            let digits: Vec<&str> = value.split(|c: char| !c.is_ascii_digit()).filter(|p| !p.is_empty()).collect();
+            if let [h, m, s] = digits.as_slice() {
+                if h.len() == 2 && m.len() == 2 && s.len() == 2 {
+                    self.study.time = Some(format!("{h}:{m}:{s}"));
+                }
+            }
+            return;
+        } else if label.ends_with("机构") || label.ends_with("institution") {
+            &mut self.study.facility
+        } else if label.ends_with("设备厂家") || label.ends_with("manufacturer") {
+            &mut self.study.device_maker
+        } else if label.ends_with("设备型号") || label.ends_with("model") {
+            &mut self.study.device_model
+        } else {
+            return;
+        };
+        if field.is_none() {
+            *field = printed();
+        }
+    }
+
+    /// The study, when enough of the overlay was there to be sure.
+    fn study(&self) -> Option<ImagingStudy> {
+        (self.seen.len() >= 3).then(|| self.study.clone())
+    }
+}
+
+/// Words before a date and how much that date counts as the report's own:
+/// lower is better, 4 is a date with no label, 8 a date that is only used
+/// when there is no other, 9 never.
 const DATE_LABELS: &[(&str, u8)] = &[
-    ("报告日期", 0), ("报告时间", 0), ("report date", 0), ("reported", 0),
-    ("体检日期", 1), ("检查日期", 1), ("检验日期", 1), ("exam date", 1), ("examination date", 1), ("test date", 1),
+    ("报告日期", 0), ("报告时间", 0), ("审核时间", 0), ("审核日期", 0), ("report date", 0), ("reported", 0), ("authorised", 0),
+    ("authorized", 0),
+    ("体检日期", 1), ("检查日期", 1), ("检验日期", 1), ("exam date", 1), ("examination date", 1), ("test date", 1), ("study date", 1),
     ("采样", 2), ("采集", 2), ("送检", 2), ("collected", 2), ("collection", 2),
-    ("出生", 9), ("birth", 9), ("dob", 9),
+    ("打印", 8), ("printed", 8), ("print date", 8),
+    ("出生", 9), ("生日", 9), ("birth", 9), ("dob", 9),
     ("日期", 3), ("date", 3),
 ];
 
 /// The best-labelled date in a row, ranked by the label just before it:
 /// the report date first, then the examination date, the collection date,
-/// any other date. Birth dates never count (a header row can hold both).
+/// any other date, and last the day the copy was printed. Birth dates never
+/// count (a header row can hold both).
 fn labelled_date(text: &str) -> Option<(u8, NaiveDate)> {
     let t = labs::fold(text).to_lowercase();
     let dates = find_dates(&t);
@@ -613,12 +1211,9 @@ fn labelled_date(text: &str) -> Option<(u8, NaiveDate)> {
         // The label is whatever sits between the previous date and this one.
         let segment = &t[previous..pos];
         previous = pos;
-        let priority = DATE_LABELS
-            .iter()
-            .filter(|(w, _)| segment.contains(w))
-            .map(|(_, p)| *p)
-            .max_by_key(|p| (*p == 9, std::cmp::Reverse(*p)))
-            .unwrap_or(4);
+        let found: Vec<u8> = DATE_LABELS.iter().filter(|(w, _)| segment.contains(w)).map(|(_, p)| *p).collect();
+        // `打印日期` is a print date although it contains `日期`.
+        let priority = [9, 8].into_iter().find(|p| found.contains(p)).or(found.iter().min().copied()).unwrap_or(4);
         if priority != 9 && best.is_none_or(|(p, _)| priority < p) {
             best = Some((priority, date));
         }
@@ -627,13 +1222,15 @@ fn labelled_date(text: &str) -> Option<(u8, NaiveDate)> {
 }
 
 const MONTHS: &[&str] = &["jan", "feb", "mar", "apr", "may", "jun", "jul", "aug", "sep", "oct", "nov", "dec"];
+const MONTHS_ZH: &[&str] = &["一", "二", "三", "四", "五", "六", "七", "八", "九", "十", "十一", "十二"];
 
 fn find_date(t: &str) -> Option<NaiveDate> {
     find_dates(t).into_iter().next().map(|(_, d)| d)
 }
 
 /// Every date in `t` with its byte offset: `2024-06-12`, `2024/6/12`,
-/// `2024.06.12`, `2024年6月12日`, `12 Jun 2025`, `Jun 12, 2025`.
+/// `2024.06.12`, `2024年6月12日`, `12 Jun 2025`, `Jun 12, 2025` and, as
+/// imaging viewers print it, `09-四月-2025`.
 fn find_dates(t: &str) -> Vec<(usize, NaiveDate)> {
     let chars: Vec<(usize, char)> = t.char_indices().collect();
     let num_at = |i: usize, max: usize| -> Option<(u32, usize)> {
@@ -648,6 +1245,23 @@ fn find_dates(t: &str) -> Vec<(usize, NaiveDate)> {
     for i in 0..chars.len() {
         if i > 0 && chars[i - 1].1.is_ascii_digit() {
             continue;
+        }
+        // `09-四月-2025`: day, the month as a Chinese numeral, year.
+        if let Some((day, j)) = num_at(i, 2) {
+            if chars.get(j).is_some_and(|c| c.1 == '-') {
+                let end = (j + 1..chars.len()).take(3).find(|&k| chars[k].1 == '月');
+                let month = end.and_then(|k| {
+                    let name: String = chars[j + 1..k].iter().map(|(_, c)| c).collect();
+                    MONTHS_ZH.iter().position(|m| *m == name).map(|m| (m as u32 + 1, k))
+                });
+                if let Some((month, k)) = month {
+                    let year = chars.get(k + 1).filter(|c| c.1 == '-').and_then(|_| num_at(k + 2, 4)).filter(|(_, e)| e - (k + 2) == 4);
+                    if let Some(date) = year.and_then(|(y, _)| NaiveDate::from_ymd_opt(y as i32, month, day)) {
+                        out.push((chars[i].0, date));
+                        continue;
+                    }
+                }
+            }
         }
         let Some((y, j)) = num_at(i, 4) else { continue };
         if j - i != 4 || !(1900..=2100).contains(&y) || j >= chars.len() || !matches!(chars[j].1, '-' | '/' | '.' | '年') {
@@ -747,6 +1361,130 @@ mod tests {
         assert_eq!((urine.loinc.as_deref(), urine.value_text.as_deref()), (Some("25428-4"), Some("阴性")));
     }
 
+    /// One OCR line per call, as Vision returns the cells of an app's card.
+    fn page(height: f64, lines: Vec<OcrLine>) -> OcrDocument {
+        OcrDocument {
+            engine: "test".into(),
+            engine_version: "1".into(),
+            pages: vec![OcrPage { page: 1, width: 595.0, height, source: "ocr".into(), lines, alt_lines: None }],
+        }
+    }
+
+    #[test]
+    fn reads_app_screenshots_reference_first() {
+        let d = page(
+            1400.0,
+            vec![
+                line(2.0, &[("20:1400", 40.0)]),
+                line(30.0, &[("肾功一号(UREA,UA,CREA)", 50.0)]),
+                line(50.0, &[("项目名称", 50.0), ("参考值", 250.0), ("检验值", 400.0)]),
+                // A range that wraps: the name and the value sit level with the gap.
+                line(74.0, &[("202.30-416.50", 230.0)]),
+                line(81.0, &[("尿酸", 50.0), ("UA", 90.0)]),
+                line(81.0, &[("463umol/L", 400.0), ("↑", 480.0)]),
+                line(88.0, &[("umol/L", 250.0)]),
+                // A name that wraps in the middle of a word.
+                line(110.0, &[("低密度脂蛋白胆固", 50.0)]),
+                line(117.0, &[("0.00-3.37", 250.0), ("mmol/l", 330.0)]),
+                line(117.0, &[("3.05mmol/l", 400.0)]),
+                line(124.0, &[("醇", 60.0), ("LDL-C", 75.0)]),
+                line(150.0, &[("高密度脂蛋白胆固醇HDL-C", 50.0), (">1.00", 250.0), ("mmol/l", 300.0), ("0.875mmol/l↓", 400.0)]),
+                line(180.0, &[("白蛋白/球蛋白比值A/G", 50.0), ("1.20-2.40-", 250.0), ("1.663082437275985663-", 380.0)]),
+                // Shown without a value: only the unit is there.
+                line(210.0, &[("总胆固醇", 50.0), ("TChol", 90.0), ("0.00-5.60", 250.0), ("mmol/l", 330.0), ("mmol/l", 400.0)]),
+                line(240.0, &[("首", 200.0), ("2025-08-21", 220.0)]),
+            ],
+        );
+        let x = extract(&d, None);
+        assert_eq!(x.report.issued_at.as_deref(), Some("2025-08-21"));
+        assert_eq!((x.report.kind.as_deref(), x.report.capture.as_deref()), (Some("lab_report"), Some("screenshot")));
+        assert_eq!(x.report.panels, ["肾功一号(UREA,UA,CREA)"]);
+        let got: Vec<_> = x
+            .results
+            .iter()
+            .map(|r| (r.analyte_name.as_str(), r.loinc.as_deref().unwrap(), r.value.unwrap(), r.unit.as_deref(), r.ref_low, r.ref_high, r.flag_as_printed.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("尿酸 UA", "3084-1", 463.0, Some("umol/L"), Some(202.3), Some(416.5), Some("↑")),
+                ("低密度脂蛋白胆固醇 LDL-C", "13457-7", 3.05, Some("mmol/l"), Some(0.0), Some(3.37), None),
+                ("高密度脂蛋白胆固醇HDL-C", "2085-9", 0.875, Some("mmol/l"), Some(1.0), None, Some("↓")),
+                ("白蛋白/球蛋白比值A/G", "1759-0", 1.663_082_437_275_985_7, None, Some(1.2), Some(2.4), None),
+            ]
+        );
+        assert!(x.results.iter().all(|r| r.panel.as_deref() == Some("肾功一号(UREA,UA,CREA)")));
+        let blank: Vec<_> = x.blank.iter().map(|b| (b.analyte_name.as_str(), b.loinc.as_deref())).collect();
+        assert_eq!(blank, [("总胆固醇 TChol", Some("2093-3"))]);
+    }
+
+    #[test]
+    fn reads_a_clinic_sheet_with_parentheses_and_sections() {
+        let d = doc(
+            vec![
+                line(20.0, &[("打印日期/Printed:", 50.0), ("2026-03-19", 200.0)]),
+                line(40.0, &[("审核时间", 50.0), ("Authorised:", 120.0), ("2026/03/18", 250.0), ("11:05", 340.0)]),
+                // A sentence from a summary page, not a row.
+                line(60.0, &[("1、提示", 50.0), ("BMI", 110.0), ("24.6kg/m²,腰臀比偏高", 150.0), ("31.0%", 330.0)]),
+                line(80.0, &[("检测项目Test", 50.0), ("结果Result", 250.0), ("单位Units", 330.0), ("参考区间Ref.", 400.0), ("Range", 500.0)]),
+                line(100.0, &[("血脂二号", 50.0), ("Lipid", 90.0), ("Panel", 135.0), ("II", 180.0)]),
+                line(120.0, &[("甘油三酯", 50.0), ("TRIG★*", 90.0), ("2.71", 250.0), ("(H)", 290.0), ("mmol/l", 330.0), ("(0.00-2.30)", 400.0), ("比色法", 495.0)]),
+                line(140.0, &[("单核细胞", 50.0), ("MONO#", 90.0), ("0.47", 250.0), ("109/L", 330.0), ("(0.10-0.60)", 400.0)]),
+                line(160.0, &[("直接胆红素", 50.0), ("DBIL★*", 100.0), ("3.95", 250.0), ("umol/L", 330.0), ("(0.00-8.00)", 400.0)]),
+                line(180.0, &[("粪便常规", 50.0)]),
+                line(200.0, &[("红细胞", 50.0), ("0", 250.0), ("/HPF", 330.0), ("(0-0)", 400.0)]),
+                line(220.0, &[("尿常规(10项)", 50.0), ("Urinalysis", 120.0), ("(10", 205.0), ("Items)", 235.0)]),
+                line(240.0, &[("白细胞", 50.0), ("LEU", 80.0), ("neg", 250.0), ("(阴性（-）)", 400.0)]),
+            ],
+            "text_layer",
+        );
+        let x = extract(&d, None);
+        assert_eq!(x.report.issued_at.as_deref(), Some("2026-03-18"), "not the day the copy was printed");
+        assert_eq!(x.report.panels, ["血脂二号 Lipid Panel II"]);
+        let got: Vec<_> = x
+            .results
+            .iter()
+            .map(|r| (r.analyte_name.as_str(), r.loinc.as_deref(), r.value, r.ref_high, r.flag_as_printed.as_deref(), r.specimen.as_deref()))
+            .collect();
+        assert_eq!(
+            got,
+            [
+                ("甘油三酯 TRIG", Some("2571-8"), Some(2.71), Some(2.3), Some("H"), None),
+                // The count, by its abbreviation and unit; 单核细胞 alone is the percentage.
+                ("单核细胞 MONO#", Some("742-7"), Some(0.47), Some(0.6), None, None),
+                // Not total bilirubin, one letter away.
+                ("直接胆红素 DBIL", Some("1968-7"), Some(3.95), Some(8.0), None, None),
+                // Not red and white blood cell counts.
+                ("红细胞", None, Some(0.0), Some(0.0), None, Some("other")),
+                ("白细胞 LEU", None, None, None, None, Some("urine")),
+            ]
+        );
+        assert_eq!(x.results[4].value_text.as_deref(), Some("neg"));
+    }
+
+    #[test]
+    fn an_imaging_viewer_is_not_a_lab_report() {
+        let d = page(
+            1400.0,
+            vec![
+                line(2.0, &[("20:16", 40.0)]),
+                line(100.0, &[("检查编号:", 300.0), ("TEST0001", 400.0)]),
+                // OCR reads 查 as 茸 and a colon as a dash.
+                line(120.0, &[("检茸日期:", 300.0), ("09-四月-2025", 400.0)]),
+                line(140.0, &[("检查时间:", 300.0), ("10:41-07", 400.0)]),
+                line(900.0, &[("窗宽/窗位:", 10.0), ("W:1400", 100.0), ("L:1700", 160.0)]),
+                line(920.0, &[("设备厂家:", 300.0), ("ACME", 400.0)]),
+                line(940.0, &[("机构:", 300.0), ("Example", 350.0), ("Clinic", 420.0)]),
+            ],
+        );
+        let x = extract(&d, None);
+        assert!(x.results.is_empty() && x.blank.is_empty());
+        assert_eq!((x.report.kind.as_deref(), x.report.issued_at.as_deref()), (Some("imaging_study"), Some("2025-04-09")));
+        assert_eq!(x.report.provider.as_deref(), Some("Example Clinic"));
+        let study = x.report.study.unwrap();
+        assert_eq!((study.accession.as_deref(), study.time.as_deref(), study.device_maker.as_deref()), (Some("TEST0001"), Some("10:41:07"), Some("ACME")));
+    }
+
     #[test]
     fn dates_in_many_formats() {
         let d = |s: &str| find_date(&s.to_lowercase()).map(|d| d.to_string());
@@ -759,5 +1497,10 @@ mod tests {
         assert_eq!(l("DOB: 1983-01-01 Reported: Mar 14, 2025"), Some((0, "2025-03-14".into())));
         assert_eq!(l("出生日期：1983-01-01"), None);
         assert_eq!(l("采样时间：2024-06-11 报告日期：2024-06-12"), Some((0, "2024-06-12".into())));
+        assert_eq!(d("检查日期：09-四月-2025").as_deref(), Some("2025-04-09"));
+        assert_eq!(d("05-十二月-2025 09").as_deref(), Some("2025-12-05"));
+        assert_eq!(l("打印日期/Printed: 2026-03-19"), Some((8, "2026-03-19".into())));
+        assert_eq!(l("审核时间 Authorised: 2026/03/18 10:26"), Some((0, "2026-03-18".into())));
+        assert_eq!(l("生日：1980-01-01"), None);
     }
 }

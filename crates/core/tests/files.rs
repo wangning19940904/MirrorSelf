@@ -51,6 +51,10 @@ fn new_app() -> (tempfile::TempDir, App) {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path().join("home"));
     App::init(&home, "server", None).unwrap();
+    // These files are read by rules alone; no test here runs OCR on them.
+    let mut config = Config::load(&home).unwrap();
+    config.ocr.provider = Some("none".into());
+    config.save(&home).unwrap();
     (dir, App::open(home).unwrap())
 }
 

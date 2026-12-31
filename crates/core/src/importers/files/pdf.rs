@@ -720,6 +720,11 @@ impl<'a> Doc<'a> {
         out
     }
 
+    /// Number of pages found in the page tree (0 when it could not be read).
+    pub fn page_count(&self) -> usize {
+        self.pages().len()
+    }
+
     /// Reads the text layer and metadata.
     pub fn text(&self) -> PdfText {
         let mut out = PdfText {

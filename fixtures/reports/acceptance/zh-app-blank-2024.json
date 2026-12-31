@@ -1,0 +1,107 @@
+{
+  "id": "zh-app-blank-2024",
+  "language": "zh",
+  "provider": "示例互联网医院（示例）",
+  "title": "报告详情",
+  "header": [
+    "当前就诊人",
+    "测试用户 | 8000000001"
+  ],
+  "columns": [
+    {
+      "key": "name",
+      "label": "项目名称",
+      "x": 238.0
+    },
+    {
+      "key": "range",
+      "label": "参考值",
+      "x": 530.0
+    },
+    {
+      "key": "value",
+      "label": "检验值",
+      "x": 820.0
+    }
+  ],
+  "pages": [
+    {
+      "sections": [
+        {
+          "title": "血脂二号（TG、TC、HDL、LDL）",
+          "rows": [
+            {
+              "name": "低密度脂蛋白胆固醇 LDL-C",
+              "value": "",
+              "unit": "mmol/l",
+              "range": "",
+              "truth": {
+                "loinc": "13457-7",
+                "value": null,
+                "value_text": null,
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "总胆固醇 TChol",
+              "value": "",
+              "unit": "mmol/l",
+              "range": "0.00-5.60",
+              "truth": {
+                "loinc": "2093-3",
+                "value": null,
+                "value_text": null,
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "甘油三酯 TRIG",
+              "value": "",
+              "unit": "mmol/l",
+              "range": "0.00-2.30",
+              "truth": {
+                "loinc": "2571-8",
+                "value": null,
+                "value_text": null,
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "高密度脂蛋白胆固醇 HDL-C",
+              "value": "",
+              "unit": "mmol/l",
+              "range": "0.78-1.81",
+              "truth": {
+                "loinc": "2085-9",
+                "value": null,
+                "value_text": null,
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "2024-08-15"
+      ]
+    }
+  ],
+  "outputs": [
+    "screenshot"
+  ],
+  "clock": "20:17",
+  "issued_at": "2024-08-15",
+  "link": "预览报告 〉"
+}

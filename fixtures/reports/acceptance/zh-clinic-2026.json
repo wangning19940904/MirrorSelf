@@ -1,0 +1,366 @@
+{
+  "id": "zh-clinic-2026",
+  "language": "zh",
+  "provider": "北岸示例门诊部（示例）",
+  "title": "检验报告单",
+  "header": [
+    "打印日期/Printed: 2026-03-19",
+    "姓名 Name: 测试用户",
+    "性别 Gender: 男",
+    "年龄 Age: 35 岁 Year",
+    "样本号/Specimen ID: 26000001-2",
+    "[2026/03/18 08:12][2026/03/18 08:47]",
+    "审核者 Authoriser: 示例",
+    "审核时间 Authorised: 2026/03/18 11:05"
+  ],
+  "columns": [
+    {
+      "key": "name",
+      "label": "检测项目Test",
+      "x": 50.0
+    },
+    {
+      "key": "value",
+      "label": "结果Result",
+      "x": 215.0
+    },
+    {
+      "key": "unit",
+      "label": "单位Units",
+      "x": 285.0
+    },
+    {
+      "key": "range",
+      "label": "参考区间Ref. Range",
+      "x": 350.0
+    }
+  ],
+  "pages": [
+    {
+      "sections": [
+        {
+          "title": "全血细胞分析(五分类) CBC+DIFF",
+          "rows": [
+            {
+              "name": "白细胞 WBC",
+              "value": "6.14",
+              "unit": "109/L",
+              "range": "(3.50-9.50) 流式细胞计数",
+              "truth": {
+                "loinc": "6690-2",
+                "value": 6.14,
+                "value_text": null,
+                "unit": "10*9/L",
+                "ref_low": 3.5,
+                "ref_high": 9.5,
+                "flag": null
+              }
+            },
+            {
+              "name": "淋巴细胞 LYMPH%",
+              "value": "31.2",
+              "unit": "%",
+              "range": "(20.0-50.0) 流式细胞计数",
+              "truth": {
+                "loinc": "736-9",
+                "value": 31.2,
+                "value_text": null,
+                "unit": "%",
+                "ref_low": 20.0,
+                "ref_high": 50.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "单核细胞 MONO#",
+              "value": "0.47",
+              "unit": "109/L",
+              "range": "(0.10-0.60) 计算值",
+              "truth": {
+                "loinc": "742-7",
+                "value": 0.47,
+                "value_text": null,
+                "unit": "10*9/L",
+                "ref_low": 0.1,
+                "ref_high": 0.6,
+                "flag": null
+              }
+            },
+            {
+              "name": "淋巴细胞数 LYMPH#",
+              "value": "1.76",
+              "unit": "109/L",
+              "range": "(1.10-3.20) 计算值",
+              "truth": {
+                "loinc": "731-0",
+                "value": 1.76,
+                "value_text": null,
+                "unit": "10*9/L",
+                "ref_low": 1.1,
+                "ref_high": 3.2,
+                "flag": null
+              }
+            }
+          ]
+        },
+        {
+          "title": "肝功三号 LFT3(ALT,TBIL,DBIL,IBIL,GLB,A/G)",
+          "rows": [
+            {
+              "name": "谷丙转氨酶 ALT★*",
+              "value": "27.40",
+              "unit": "U/L",
+              "range": "(9.00-60.00) IFCC法",
+              "truth": {
+                "loinc": "1742-6",
+                "value": 27.4,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 9.0,
+                "ref_high": 60.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "总胆红素TBIL★*",
+              "value": "12.65",
+              "unit": "umol/L",
+              "range": "(0-26) 钒酸盐氧化法",
+              "truth": {
+                "loinc": "1975-2",
+                "value": 12.65,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 0.0,
+                "ref_high": 26.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "直接胆红素 DBIL★*",
+              "value": "3.95",
+              "unit": "umol/L",
+              "range": "(0.00-8.00) 钒酸盐氧化法",
+              "truth": {
+                "loinc": "1968-7",
+                "value": 3.95,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 0.0,
+                "ref_high": 8.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "间接胆红素 IBIL★*",
+              "value": "8.70",
+              "unit": "umol/L",
+              "range": "(0.00-18.00) 计算值",
+              "truth": {
+                "loinc": "1971-1",
+                "value": 8.7,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 0.0,
+                "ref_high": 18.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "球蛋白 GLB",
+              "value": "30.20",
+              "unit": "g/L",
+              "range": "(20.00-40.00) 计算值",
+              "truth": {
+                "loinc": "10834-0",
+                "value": 30.2,
+                "value_text": null,
+                "unit": "g/L",
+                "ref_low": 20.0,
+                "ref_high": 40.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "白蛋白/球蛋白比值 A/G",
+              "value": "1.62",
+              "range": "(1.20-2.40) 计算值",
+              "truth": {
+                "loinc": "1759-0",
+                "value": 1.62,
+                "value_text": null,
+                "unit": null,
+                "ref_low": 1.2,
+                "ref_high": 2.4,
+                "flag": null
+              }
+            }
+          ]
+        },
+        {
+          "title": "血脂二号 Lipid Panel II",
+          "rows": [
+            {
+              "name": "总胆固醇 TChol★*",
+              "value": "4.83",
+              "unit": "mmol/l",
+              "range": "(0.00-5.60) 比色法",
+              "truth": {
+                "loinc": "2093-3",
+                "value": 4.83,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 5.6,
+                "flag": null
+              }
+            },
+            {
+              "name": "甘油三酯 TRIG★*",
+              "value": "2.71 (H)",
+              "unit": "mmol/l",
+              "range": "(0.00-2.30) 比色法",
+              "truth": {
+                "loinc": "2571-8",
+                "value": 2.71,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 2.3,
+                "flag": "H"
+              }
+            },
+            {
+              "name": "高密度脂蛋白胆固醇 HDL-C★",
+              "value": "1.31",
+              "unit": "mmol/l",
+              "range": "(>1.00) 比色法",
+              "truth": {
+                "loinc": "2085-9",
+                "value": 1.31,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 1.0,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "低密度脂蛋白胆固醇 LDL-C★",
+              "value": "2.88",
+              "unit": "mmol/l",
+              "range": "(0.00-3.37) 比色法",
+              "truth": {
+                "loinc": "13457-7",
+                "value": 2.88,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 3.37,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "★: 区域互认项目",
+        "备注: 本结果仅对该份标本负责"
+      ]
+    },
+    {
+      "sections": [
+        {
+          "title": "粪便常规",
+          "rows": [
+            {
+              "name": "红细胞",
+              "value": "0",
+              "unit": "/HPF",
+              "range": "(0-0)",
+              "truth": {
+                "loinc": "",
+                "value": 0.0,
+                "value_text": null,
+                "unit": null,
+                "ref_low": 0.0,
+                "ref_high": 0.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "潜血试验 Occult blood",
+              "value": "阴性(-)",
+              "range": "(阴性) 胶体金法",
+              "truth": {
+                "loinc": "",
+                "value": null,
+                "value_text": "阴性(-)",
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            }
+          ]
+        },
+        {
+          "title": "尿常规(10项) Urinalysis (10 Items)",
+          "rows": [
+            {
+              "name": "白细胞 LEU",
+              "value": "neg",
+              "range": "(阴性（-）) 重氮反应法",
+              "truth": {
+                "loinc": "",
+                "value": null,
+                "value_text": "neg",
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "尿蛋白质 PRO",
+              "value": "neg",
+              "unit": "g/L",
+              "range": "(阴性（-）) 指示剂法",
+              "truth": {
+                "loinc": "20454-5",
+                "value": null,
+                "value_text": "neg",
+                "unit": "g/L",
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "尿葡萄糖 U-GLU",
+              "value": "neg",
+              "unit": "mmol/l",
+              "range": "(阴性（-）) 葡萄糖氧化酶法",
+              "truth": {
+                "loinc": "25428-4",
+                "value": null,
+                "value_text": "neg",
+                "unit": "mmol/L",
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "备注: 本结果仅对该份标本负责"
+      ]
+    }
+  ],
+  "outputs": [
+    "pdf"
+  ],
+  "issued_at": "2026-03-18"
+}

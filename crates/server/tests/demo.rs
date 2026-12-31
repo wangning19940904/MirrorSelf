@@ -34,8 +34,12 @@ fn demo_home() -> (tempfile::TempDir, App) {
     // A sync recipe whose "program" prints a stored calendar fetch, standing
     // in for lark-cli.
     let mut cfg = std::fs::read_to_string(home.config_path()).unwrap();
+    // No OCR either: the demo's uploaded files are read by rules alone.
     cfg.push_str(&format!(
         r#"
+[ocr]
+provider = "none"
+
 [[sync]]
 name = "feishu-calendar"
 adapter = "cli"

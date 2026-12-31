@@ -96,11 +96,19 @@ pub struct OcrConfig {
     /// A prebuilt OCR helper binary instead of compiling it on first use.
     #[serde(default)]
     pub helper: Option<PathBuf>,
+    /// Whether uploaded PDFs and images are read to see if they are checkup
+    /// reports (default: yes). `false` leaves that to `import report`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub recognise_uploads: Option<bool>,
 }
 
 impl OcrConfig {
     pub fn is_unset(&self) -> bool {
-        self.provider.is_none() && self.helper.is_none()
+        self.provider.is_none() && self.helper.is_none() && self.recognise_uploads.is_none()
+    }
+
+    pub fn recognises_uploads(&self) -> bool {
+        self.recognise_uploads.unwrap_or(true)
     }
 }
 

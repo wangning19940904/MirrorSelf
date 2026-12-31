@@ -40,11 +40,15 @@ System Architecture v1*, plus the multi-source demo described in
   activity entities with links, and full-text search.
 - **Provenance.** Every value carries `raw_id`, `run_id` and confidence.
   `processor_runs` records every processor version that ran.
-- **Checkup reports.** `mirrorself import report` takes PDFs and photos
-  (zh and en). Values become lab rows with LOINC codes, UCUM units, the
-  report's own printed range and flag, confidence, and the page and box they
-  were read from. Anything uncertain waits in a review queue; review
-  decisions are user ops kept in the vault, so they survive a deleted index.
+- **Checkup reports.** `mirrorself import report` takes PDFs, photos and
+  phone screenshots (zh and en); a PDF or an image sent through the upload
+  page or `import auto` is read too, and filed as a report when its content
+  shows one. Values become lab rows with LOINC codes,
+  UCUM units, the report's own printed range and flag, the panel they sit
+  under, confidence, and the page and box they were read from. Anything
+  uncertain waits in a review queue; review decisions are user ops kept in
+  the vault, so they survive a deleted index. A screenshot of an imaging
+  viewer becomes an imaging study on the day its overlay names.
 - **One query layer, three surfaces.** The CLI (`--json` on every read), REST
   (`/v1`, bearer token, loopback only) and MCP over stdio (12 read-only tools,
   the `mirrorself://schema` resource and 2 prompts). Every agent and API call
@@ -183,6 +187,59 @@ Dates accept `YYYY-MM-DD`, `today`, or look-backs such as `90d`, `12w`, `6m`, `1
    range, or its analyte has no LOINC mapping. Queued values stay out of
    `v_labs` and agent results until you confirm, edit or reject them.
 
+What people have is rarely the printed report. Three things the extractor
+reads besides a tidy table:
+
+- **A screenshot of a clinic's app** (one panel per screen). The reference
+  range comes before the value, the unit is glued to the number
+  (`3.86mmol/l`), and a long name or range wraps onto a second line while the
+  other cells sit beside the gap. The date under the table is the result's
+  date; the clock in the status bar only marks the file as a screenshot
+  (`details.capture`). When the app lists a panel without its values, no
+  result is made up and nothing waits for review: the rows are recorded in
+  `details.rows_without_value`.
+- **A clinic's own PDF.** Ranges and flags in parentheses (`(0.00-2.30)`,
+  `2.71 (H)`), a method after each range, footnote marks on names, the day
+  the copy was printed in the header (never taken as the report date when
+  another date is there), and stool and urine sections, whose `红细胞` and
+  `白细胞` are not blood counts and stay unmapped.
+- **A screenshot of an imaging viewer.** No lab rows; the document becomes an
+  `imaging_study` with the overlay's date, facility and accession number, and
+  an event of that type on the timeline.
+
+`documents.doc_type` says which it was (`checkup_report` or `imaging_study`),
+`v_documents.details` holds the rest (kind, capture, panels, rows without a
+value, the imaging study), and `v_labs.panel` is the title each row sits
+under. All of these are text as printed, so untrusted.
+
+**Uploads.** `import report` declares a file a report: it is read, and a
+problem reading it is an error. The upload page and `import auto` cannot
+know what a PDF or an image is, so the file keeps its generic kind
+(`file_pdf`, `file_image`) and its file item, and the same two processors
+read it as a candidate. It is filed as a document only when it shows what a
+report shows: two rows that name a known analyte with a value that fits it
+(the right kind of unit, a plausible size) or that are listed without a
+value, or one such row printed with a reference range, or an imaging
+viewer's overlay. `v_documents.details` then carries `recognised_by:
+"content"` and the `evidence` counts. Anything else stays a plain file:
+no document, no lab rows, no error. A nutrition label does not pass (sodium
+in milligrams is not a lab unit), nor does one bare number in a chat.
+
+- The decision is derived, never stored on the raw object, so a later
+  extractor version can revise it and a rebuild reproduces it.
+- Candidates are read only where OCR exists. Without a provider they wait,
+  and the first `process` (or upload) after one is configured reads all of
+  them. `[ocr] recognise_uploads = false` turns this off; `import report`
+  still works.
+- PDFs over 80 pages and files over 64 MiB are not tried. A candidate OCR
+  cannot read is left alone (`mirrorself process` prints why), and
+  `mirrorself process --rebuild` tries again.
+- Reading costs time for every uploaded PDF and image, report or not. With
+  Apple Vision on an M-series Mac mini: under a second for a phone
+  screenshot or a small photo, about 0.7 s per scanned page, and about 4 s
+  for a 25-page PDF with a text layer. Full-resolution camera photos were
+  not measured.
+
 Why this provider: on this Mac only Apple's command-line tools are installed
 (no Ollama, PaddleOCR or Tesseract), and the on-device Foundation Models LLM
 reports `deviceNotEligible`. Vision reads Chinese and English well, needs no
@@ -206,8 +263,13 @@ The iOS app and sync (M3), remote MCP with OAuth 2.1 grants, scopes and
 redaction (M4), device mode (M5), Android and Huawei import (M6), a web
 console for the review queue, LLM extraction providers for lab reports,
 cloud storage adapters, FHIR and Parquet export, and vector search.
-Uploaded files (`import auto`, the phone upload page) become items; a
-checkup report needs `import report` to become lab values.
+An uploaded report is recognised by its content, but there is no way yet to
+overrule that for a whole file: a file wrongly filed as a report has its
+values rejected one by one (`mirrorself review reject`), and bytes already
+stored as a plain file cannot be declared a report afterwards. A recognised
+upload also keeps its file item, which rules alone could not read, so it
+still shows as `needs_review` in `mirrorself items`. Screenshots of one
+visit are separate documents.
 
 The multi-source demo has been tested on synthetic data only. Nothing here
 has been run against a real Alipay export, a real GitHub account or a real

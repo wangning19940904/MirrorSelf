@@ -94,10 +94,6 @@ fn global_stages() -> Vec<&'static GlobalStage> {
     stages
 }
 
-fn raw_processors() -> impl Iterator<Item = &'static RawProcessor> {
-    SOURCES.iter().flat_map(|s| s.raw.iter())
-}
-
 pub fn run_id(p: &Processor, raw_id: Option<&str>) -> String {
     stable_id("run", &[p.name, p.version, raw_id.unwrap_or("*")])
 }
@@ -145,7 +141,7 @@ pub fn process(
     }
     report.registered_from_vault = register_vault_objects(conn, vault)?;
 
-    let pending = pending_raw(conn)?;
+    let pending = pending_raw(conn, config, models)?;
     for raw in &pending {
         report.runs.push(run_raw(conn, vault, config, models, raw)?);
     }
@@ -234,10 +230,13 @@ struct PendingRaw {
 /// Raw objects each processor has not yet handled at its current version,
 /// processor by processor in registry order, so a later processor can rely
 /// on an earlier one's output for the same object.
-fn pending_raw(conn: &Connection) -> Result<Vec<PendingRaw>> {
+fn pending_raw(conn: &Connection, config: &Config, models: &dyn ModelProvider) -> Result<Vec<PendingRaw>> {
     let mut out = Vec::new();
-    for p in raw_processors() {
-        if p.kinds.is_empty() {
+    for (source, p) in SOURCES.iter().flat_map(|s| s.raw.iter().map(move |p| (s, p))) {
+        // Kinds the source turns away under this configuration stay
+        // unprocessed until it accepts them.
+        let kinds: Vec<&str> = p.kinds.iter().copied().filter(|k| (source.accepts)(config, models, k)).collect();
+        if kinds.is_empty() {
             continue;
         }
         let name = p.processor.name;
@@ -260,7 +259,7 @@ fn pending_raw(conn: &Connection) -> Result<Vec<PendingRaw>> {
              ORDER BY r.received_at, r.id",
         )?;
         let ids = stmt
-            .query_map(params![serde_json::to_string(p.kinds)?, name, version], |r| {
+            .query_map(params![serde_json::to_string(&kinds)?, name, version], |r| {
                 r.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;

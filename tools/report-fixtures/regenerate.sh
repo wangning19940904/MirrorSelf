@@ -28,10 +28,10 @@ for set in $sets; do
     case "$spec" in *.ocr.json) continue ;; esac
     id=$(basename "$spec" .json)
     lang=$(sed -n 's/^  "language": "\(..\)",$/\1/p' "$spec")
-    rm -f "$dir/$id".pdf "$dir/$id".scan.pdf "$dir/$id".photo-p*.jpg "$dir/$id".*.ocr.json
+    rm -f "$dir/$id".pdf "$dir/$id".scan.pdf "$dir/$id".photo-p*.jpg "$dir/$id".screenshot-p*.jpg "$dir/$id".*.ocr.json
     "$tmp/render" "$spec"
     # shellcheck disable=SC2086 # the globs are meant to expand
-    "$bin" dev ocr --record --lang "$lang" $(ls "$dir/$id".pdf "$dir/$id".scan.pdf "$dir/$id".photo-p*.jpg 2>/dev/null) > /dev/null
+    "$bin" dev ocr --record --lang "$lang" $(ls "$dir/$id".pdf "$dir/$id".scan.pdf "$dir/$id".photo-p*.jpg "$dir/$id".screenshot-p*.jpg 2>/dev/null) > /dev/null
     echo "recorded OCR for $id"
   done
 done

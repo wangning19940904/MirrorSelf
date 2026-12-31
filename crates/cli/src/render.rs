@@ -81,6 +81,15 @@ pub fn process(v: &Value) -> String {
                 .map(|(k, v)| format!("{k}={v}"))
                 .collect();
             let _ = write!(out, "  {}", summary.join(" "));
+            // An uploaded PDF or image that was looked at and left alone.
+            if o.get("read") == Some(&Value::Bool(false)) {
+                let why = o.get("error").and_then(Value::as_str).map(|e| format!(": {e}")).unwrap_or_default();
+                let _ = write!(out, "not read as a report ({}{why})", s(&o["reason"]));
+            } else if o.get("recognised") == Some(&Value::Bool(false)) && o.get("reason").and_then(Value::as_str) == Some("not_a_report") {
+                out.push_str("not a report: stays a plain file");
+            } else if o.get("recognised") == Some(&Value::Bool(true)) {
+                out.push_str(" recognised as a report by its content");
+            }
         }
         out.push('\n');
     }
@@ -326,6 +335,23 @@ pub fn import_report(v: &Value) -> String {
             s(&d["results"]),
             s(&d["pending_review"])
         );
+        let details = &d["details"];
+        let what = match details["kind"].as_str() {
+            Some("imaging_study") => "an imaging study (no lab values)",
+            Some("lab_report") => "lab results",
+            _ => "nothing it can read as lab results or an imaging study",
+        };
+        let capture = if details["capture"] == "screenshot" { ", from a screenshot" } else { "" };
+        let _ = writeln!(out, "Recognised as {what}{capture}; dated {}", d["issued_at"].as_str().unwrap_or("(no date found)"));
+        let panels: Vec<&str> = details["panels"].as_array().into_iter().flatten().filter_map(Value::as_str).collect();
+        if !panels.is_empty() {
+            let _ = writeln!(out, "Panels: {}", panels.join("; "));
+        }
+        let blank: Vec<&str> =
+            details["rows_without_value"].as_array().into_iter().flatten().filter_map(|r| r["analyte_name"].as_str()).collect();
+        if !blank.is_empty() {
+            let _ = writeln!(out, "{} row(s) are listed without a value in the source: {}", blank.len(), blank.join(", "));
+        }
         if d["pending_review"].as_i64().unwrap_or(0) > 0 {
             out.push_str("Next: mirrorself review list\n");
         }
@@ -421,13 +447,14 @@ pub fn documents(v: &Value) -> String {
     for d in v["items"].as_array().into_iter().flatten() {
         let _ = writeln!(
             out,
-            "{}  {}  {:<40} {:>3} results {:>3} to review  {} page(s)",
+            "{}  {}  {:<40} {:>3} results {:>3} to review  {} page(s)  {}",
             s(&d["id"]),
             s(&d["issued_at"]),
             s(&d["provider"]),
             s(&d["results"]),
             s(&d["pending_review"]),
-            s(&d["pages"])
+            s(&d["pages"]),
+            s(&d["title"])
         );
     }
     if v["count"] == 0 {

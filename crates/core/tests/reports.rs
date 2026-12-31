@@ -12,7 +12,9 @@ use std::path::{Path, PathBuf};
 use mirrorself_core::config::{Config, Home};
 use mirrorself_core::error::user_error;
 use mirrorself_core::eval;
-use mirrorself_core::models::apple;
+use mirrorself_core::models::recorded::Recorded;
+use mirrorself_core::models::{apple, DocumentInput, ModelProvider, OcrDocument, OcrLine, OcrPage};
+use mirrorself_core::pipeline::report::{document_id, recognition, MAX_CANDIDATE_PAGES};
 use mirrorself_core::ops::Edit;
 use mirrorself_core::query::{LabQuery, ReviewQuery, SearchQuery, UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
 use mirrorself_core::synth_report::ReportSpec;
@@ -76,7 +78,12 @@ fn assert_matches_spec(app: &App, spec: &ReportSpec, file: &str, document: &str)
         } else {
             got.get(&t.loinc).unwrap_or_else(|| panic!("{file}: no {} ({})", row.name, t.loinc))
         };
-        assert_eq!(r["value"].as_f64(), t.value, "{file} {}", row.name);
+        // Equal to the last digit a report prints (a spec's number goes
+        // through JSON, which may differ in the last bit).
+        match (r["value"].as_f64(), t.value) {
+            (Some(got), Some(want)) => assert!((got - want).abs() < 1e-12, "{file} {}: {got} != {want}", row.name),
+            (got, want) => assert_eq!(got, want, "{file} {}", row.name),
+        }
         assert_eq!(r["value_text"].as_str(), t.value_text.as_deref(), "{file} {}", row.name);
         assert_eq!(r["unit"].as_str(), t.unit.as_deref(), "{file} {}", row.name);
         assert_eq!((r["ref_low"].as_f64(), r["ref_high"].as_f64()), (t.ref_low, t.ref_high), "{file} {}", row.name);
@@ -128,7 +135,7 @@ fn m2_zh_report_pdf_extracts_every_value_exactly() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    for (p, v) in [("report.ocr", "1.0.0"), ("report.extract", "1.0.0"), ("link.rules", "1.1.0"), ("index.search", "1.1.0")] {
+    for (p, v) in [("report.ocr", "1.0.1"), ("report.extract", "1.1.0"), ("link.rules", "1.1.0"), ("index.search", "1.1.0")] {
         assert!(runs.contains(&(p.to_string(), v.to_string())), "{p}@{v} in {runs:?}");
     }
 }
@@ -498,6 +505,458 @@ fn m2_migration_keeps_v1_data_and_view_columns() {
     assert!(columns("v_labs").contains(&"page".to_string()));
     let v1_docs = ["id", "doc_type", "issued_at", "provider_id", "language", "pages", "raw_id"];
     assert_eq!(&columns("v_documents")[..v1_docs.len()], v1_docs);
+    // v8 appends; nothing before it moves.
+    assert_eq!(columns("v_labs").last().map(String::as_str), Some("panel"));
+    assert_eq!(columns("v_documents").last().map(String::as_str), Some("details"));
+}
+
+/// Screenshots of a clinic's app, as people keep their results: the range
+/// comes before the value, the unit is glued to the number, long names and
+/// ranges wrap, and the date sits under the table.
+#[test]
+fn screenshots_of_a_clinic_app_extract_every_value() {
+    let (_dir, app) = new_app();
+    let s = spec("zh-app-2025");
+    let kidney = import(&app, "zh-app-2025.screenshot-p1.jpg", Lang::Zh);
+    let lipids = import(&app, "zh-app-2025.screenshot-p2.jpg", Lang::Zh);
+    let liver = import(&app, "zh-app-2025.screenshot-p3.jpg", Lang::Zh);
+    assert_matches_spec(&app, &s, "zh-app-2025.screenshot-p1.jpg", &kidney);
+    assert_matches_spec(&app, &s, "zh-app-2025.screenshot-p2.jpg", &lipids);
+
+    // What was recognised about the file itself.
+    let d = app.query().document(&kidney, false).unwrap();
+    assert_eq!((&d["doc_type"], &d["issued_at"], &d["results"], &d["pending_review"]), (&json!("checkup_report"), &json!("2025-08-21"), &json!(3), &json!(0)));
+    assert_eq!(d["details"]["kind"], "lab_report");
+    assert_eq!(d["details"]["capture"], "screenshot", "the status bar marks a screenshot; its clock is not a date");
+    assert_eq!(d["details"]["panels"], json!(["肾功一号(UREA,UA,CREA, eGFR)"]));
+    assert_eq!(d["title"], "Checkup report · 肾功一号(UREA,UA,CREA, eGFR) · 2025-08-21");
+
+    let results = labs(&app);
+    // A range that wraps onto a second line still belongs to its row.
+    let ua = by_code(&results, &kidney)["3084-1"];
+    assert_eq!((ua["value"].as_f64(), ua["unit"].as_str(), ua["flag_as_printed"].as_str()), (Some(512.0), Some("umol/L"), Some("↑")));
+    assert_eq!((ua["ref_text_as_printed"].as_str(), ua["vs_printed_range"].as_str()), (Some("202.30-416.50"), Some("above")));
+    assert_eq!((ua["panel_as_printed"].as_str(), ua["confidence"].as_f64()), (Some("肾功一号(UREA,UA,CREA, eGFR)"), Some(1.0)));
+    // So does a name that wraps; `>1.00` is a one-sided range, not a value.
+    let got = by_code(&results, &lipids);
+    assert_eq!(got["13457-7"]["value"], 3.12);
+    let hdl = got["2085-9"];
+    assert_eq!((hdl["value"].as_f64(), hdl["ref_low"].as_f64(), hdl["ref_high"].as_f64()), (Some(0.94), Some(1.0), None));
+    assert_eq!((hdl["flag_as_printed"].as_str(), hdl["vs_printed_range"].as_str()), (Some("↓"), Some("below")));
+
+    // The second reading did not confirm one range, so that row waits for review.
+    let queue = app.query().review_queue(&ReviewQuery { document: Some(liver.clone()), ..Default::default() }).unwrap();
+    let waiting: Vec<(&str, &Value)> = queue["items"].as_array().unwrap().iter().map(|i| (i["code"].as_str().unwrap(), &i["reasons"])).collect();
+    assert_eq!(waiting, [("1971-1", &json!(["low_confidence"]))]);
+    assert_eq!(review_against_truth(&app, &s, "zh-app-2025.screenshot-p3.jpg", &liver), 1);
+    assert_matches_spec(&app, &s, "zh-app-2025.screenshot-p3.jpg", &liver);
+    let results = labs(&app);
+    let got = by_code(&results, &liver);
+    // 总胆红素TBIL, 直接胆红素 DBIL and 间接胆红素 IBIL are three analytes.
+    assert_eq!((got["1975-2"]["value"].as_f64(), got["1968-7"]["value"].as_f64(), got["1971-1"]["value"].as_f64()), (Some(11.42), Some(4.86), Some(6.56)));
+    // A ratio has no unit; the app prints it unrounded.
+    let ratio = got["1759-0"];
+    assert!(ratio["unit"].is_null() && ratio["value"].as_f64().unwrap().to_string().starts_with("1.66308243727598"));
+
+    // The three screenshots are one visit: the comparison lines them up by date.
+    let compared = app.query().lab_comparison(Some("尿酸")).unwrap();
+    assert_eq!(compared["analytes"][0]["points"][0]["date"], "2025-08-21");
+}
+
+/// The app sometimes lists a panel without its values. Nothing is made up
+/// and nothing waits for review; the document records the rows it saw.
+#[test]
+fn a_screenshot_without_values_yields_no_results() {
+    let (_dir, app) = new_app();
+    let doc = import(&app, "zh-app-blank-2024.screenshot-p1.jpg", Lang::Zh);
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!((&d["issued_at"], &d["results"], &d["pending_review"]), (&json!("2024-08-15"), &json!(0), &json!(0)));
+    assert!(d["lab_results"].as_array().unwrap().is_empty());
+    // The title has a link beside it and is still the panel.
+    assert_eq!(d["details"]["panels"], json!(["血脂二号(TG、TC、HDL、LDL)"]));
+    let rows: Vec<(&str, &str)> = d["details"]["rows_without_value"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|r| (r["loinc"].as_str().unwrap(), r["panel"].as_str().unwrap()))
+        .collect();
+    let panel = "血脂二号(TG、TC、HDL、LDL)";
+    assert_eq!(rows, [("13457-7", panel), ("2093-3", panel), ("2571-8", panel), ("2085-9", panel)]);
+    assert_eq!(app.query().review_queue(&ReviewQuery { all: true, ..Default::default() }).unwrap()["count"], 0);
+}
+
+/// A screenshot of an imaging viewer is not a lab report: it becomes an
+/// imaging study on the day the overlay names, not the day it was imported.
+#[test]
+fn an_imaging_viewer_screenshot_becomes_an_imaging_study() {
+    let (_dir, app) = new_app();
+    let doc = import(&app, "zh-viewer-2025.screenshot-p1.jpg", Lang::Zh);
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!((&d["doc_type"], &d["issued_at"], &d["provider"]), (&json!("imaging_study"), &json!("2025-04-09"), &json!("Example Imaging Clinic")));
+    assert_eq!(d["title"], "Imaging study · Example Imaging Clinic · 2025-04-09");
+    assert_eq!((&d["results"], &d["pending_review"]), (&json!(0), &json!(0)));
+    assert_eq!(
+        d["details"],
+        json!({
+            "kind": "imaging_study", "capture": "screenshot",
+            "study": {
+                "accession": "TESTCR2504090001", "time": "10:41:07", "facility": "Example Imaging Clinic",
+                "device_maker": "EXAMPLE", "device_model": "DEMO X1",
+            },
+        })
+    );
+    let events = app.query().run_sql("SELECT type, category, local_date, title FROM v_timeline WHERE kind = 'event'").unwrap();
+    assert_eq!(events["rows"], json!([["imaging_study", null, "2025-04-09", "Imaging study · Example Imaging Clinic · 2025-04-09"]]));
+    let provider = app.query().entity("Example Imaging Clinic").unwrap();
+    assert_eq!((&provider["entity"]["kind"], &provider["linked"][0]["event_type"]), (&json!("provider"), &json!("imaging_study")));
+}
+
+/// A clinic's PDF: ranges and flags in parentheses, a method after each
+/// range, footnote marks on names, the day it was printed in the header, and
+/// stool and urine sections whose 红细胞 and 白细胞 are not blood counts.
+#[test]
+fn a_clinic_pdf_with_parenthesised_ranges_and_a_print_date() {
+    let (_dir, app) = new_app();
+    let s = spec("zh-clinic-2026");
+    let doc = import(&app, "zh-clinic-2026.pdf", Lang::Zh);
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!(d["issued_at"], "2026-03-18", "the day it was authorised, not the day it was printed (2026-03-19)");
+    assert_eq!(d["provider"], "北岸示例门诊部(示例)");
+    assert_eq!((&d["results"], &d["pending_review"]), (&json!(16), &json!(3)));
+    assert_eq!(
+        d["details"]["panels"],
+        json!(["全血细胞分析(五分类) CBC+DIFF", "肝功三号 LFT3(ALT,TBIL,DBIL,IBIL,GLB,A/G)", "血脂二号 Lipid Panel II", "尿常规(10项) Urinalysis (10 Items)"])
+    );
+    assert!(d["details"]["capture"].is_null());
+
+    let results = labs(&app);
+    let got = by_code(&results, &doc);
+    let tg = got["2571-8"];
+    assert_eq!((tg["value"].as_f64(), tg["flag_as_printed"].as_str(), tg["ref_text_as_printed"].as_str()), (Some(2.71), Some("H"), Some("0.00-2.30")));
+    assert_eq!((tg["analyte_name_as_printed"].as_str(), tg["panel_as_printed"].as_str()), (Some("甘油三酯 TRIG"), Some("血脂二号 Lipid Panel II")));
+    assert_eq!((got["2085-9"]["ref_low"].as_f64(), got["2085-9"]["ref_high"].as_f64()), (Some(1.0), None));
+    // `单核细胞 MONO#` is a count; the Chinese name alone would be the percentage.
+    assert_eq!((got["742-7"]["value"].as_f64(), got["742-7"]["unit"].as_str()), (Some(0.47), Some("10*9/L")));
+    assert_eq!((got["731-0"]["value"].as_f64(), got["736-9"]["value"].as_f64()), (Some(1.76), Some(31.2)));
+    assert_eq!((got["1759-0"]["value"].as_f64(), got["1759-0"]["unit"].as_str()), (Some(1.62), None));
+
+    // Stool and dipstick rows never become blood counts: they wait, unmapped.
+    assert!(!got.contains_key("789-8"));
+    assert_eq!(got["6690-2"]["value"], 6.14, "the only WBC is the blood count on page 1");
+    let queue = app.query().review_queue(&ReviewQuery { document: Some(doc.clone()), ..Default::default() }).unwrap();
+    let waiting: Vec<(&str, i64, &str)> = queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| (i["code"].as_str().unwrap(), i["source"]["page"].as_i64().unwrap(), i["panel_as_printed"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        waiting,
+        [("local:红细胞", 2, "粪便常规"), ("local:潜血试验occultblood", 2, "粪便常规"), ("local:白细胞leu", 2, "尿常规(10项) Urinalysis (10 Items)")]
+    );
+    assert_eq!(review_against_truth(&app, &s, "zh-clinic-2026.pdf", &doc), 3);
+    assert_matches_spec(&app, &s, "zh-clinic-2026.pdf", &doc);
+}
+
+/// A rebuild from the vault reproduces the new documents too.
+#[test]
+fn screenshots_rebuild_identically() {
+    let (_dir, app) = new_app();
+    for file in ["zh-app-2025.screenshot-p3.jpg", "zh-app-blank-2024.screenshot-p1.jpg", "zh-viewer-2025.screenshot-p1.jpg", "zh-clinic-2026.pdf"] {
+        import(&app, file, Lang::Zh);
+    }
+    let before = snapshot(&app);
+    app.process(true).unwrap();
+    assert_eq!(snapshot(&app), before);
+}
+
+/// Stores a file the way an upload does: nobody says what it is.
+fn upload(app: &App, name: &str, bytes: &[u8]) -> String {
+    let report = app.import_auto(Some(name.into()), bytes, true).unwrap();
+    let errors: Vec<_> = report.process.as_ref().unwrap().errors().collect();
+    assert!(errors.is_empty(), "{name}: processor errors: {errors:?}");
+    assert_ne!(report.kind, "checkup_report", "{name}: an upload keeps its generic kind");
+    report.raw_id
+}
+
+fn upload_fixture(app: &App, file: &str) -> String {
+    upload(app, file, &std::fs::read(fixtures("acceptance").join(file)).unwrap())
+}
+
+fn count(app: &App, sql: &str) -> i64 {
+    app.conn().query_row(sql, [], |r| r.get(0)).unwrap()
+}
+
+/// The upload path: a screenshot, a viewer screenshot and a clinic PDF sent
+/// without saying what they are keep their generic kind and stay file
+/// items, and are filed as documents because of what they show.
+#[test]
+fn uploads_are_recognised_as_reports_by_their_content() {
+    let (_dir, app) = new_app();
+    let s = spec("zh-app-2025");
+    let raw = upload_fixture(&app, "zh-app-2025.screenshot-p1.jpg");
+    let doc = document_id(&raw);
+    assert_matches_spec(&app, &s, "zh-app-2025.screenshot-p1.jpg", &doc);
+
+    let kind: String = app.conn().query_row("SELECT kind FROM raw_objects WHERE id = ?1", [&raw], |r| r.get(0)).unwrap();
+    assert_eq!(kind, "file_image");
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!((&d["doc_type"], &d["issued_at"], &d["results"], &d["pending_review"]), (&json!("checkup_report"), &json!("2025-08-21"), &json!(3), &json!(0)));
+    assert_eq!(d["title"], "Checkup report · 肾功一号(UREA,UA,CREA, eGFR) · 2025-08-21");
+    assert_eq!(d["ocr_engine"].as_str().map(|e| e.starts_with("apple-vision (")), Some(true), "the engine that read it: {}", d["ocr_engine"]);
+    // Filed because of what it shows, and the document says so.
+    assert_eq!(d["details"]["recognised_by"], "content");
+    assert_eq!(d["details"]["evidence"], json!({ "imaging_overlay": false, "lab_rows": 3, "anchored_rows": 3, "rows_without_value": 0 }));
+    assert_eq!(
+        recognition(app.conn(), &raw).unwrap(),
+        Some(json!({
+            "recognised": true, "as": "checkup_report", "document_id": doc, "issued_at": "2025-08-21",
+            "results": 3, "pending_review": 0, "rows_without_value": 0,
+        }))
+    );
+    // It is still the file that was uploaded, and now a checkup as well.
+    assert_eq!(count(&app, "SELECT count(*) FROM items WHERE raw_id = (SELECT id FROM raw_objects WHERE kind = 'file_image')"), 1);
+    assert_eq!(count(&app, "SELECT count(*) FROM events WHERE type = 'checkup' AND local_date = '2025-08-21'"), 1);
+
+    // A panel listed without values: a report with nothing to store.
+    let blank = upload_fixture(&app, "zh-app-blank-2024.screenshot-p1.jpg");
+    let d = app.query().document(&document_id(&blank), false).unwrap();
+    assert_eq!((&d["issued_at"], &d["results"], &d["pending_review"]), (&json!("2024-08-15"), &json!(0), &json!(0)));
+    assert_eq!(d["details"]["evidence"]["rows_without_value"], 4);
+    assert_eq!(d["details"]["rows_without_value"].as_array().unwrap().len(), 4);
+
+    // An imaging viewer.
+    let viewer = upload_fixture(&app, "zh-viewer-2025.screenshot-p1.jpg");
+    let d = app.query().document(&document_id(&viewer), false).unwrap();
+    assert_eq!((&d["doc_type"], &d["issued_at"], &d["provider"]), (&json!("imaging_study"), &json!("2025-04-09"), &json!("Example Imaging Clinic")));
+    assert_eq!(recognition(app.conn(), &viewer).unwrap().unwrap()["as"], "imaging_study");
+    assert_eq!(count(&app, "SELECT count(*) FROM events WHERE type = 'imaging_study' AND local_date = '2025-04-09'"), 1);
+
+    // A clinic's PDF, with every value where the spec says.
+    let pdf = upload_fixture(&app, "zh-clinic-2026.pdf");
+    let kind: String = app.conn().query_row("SELECT kind FROM raw_objects WHERE id = ?1", [&pdf], |r| r.get(0)).unwrap();
+    assert_eq!(kind, "file_pdf");
+    let d = app.query().document(&document_id(&pdf), false).unwrap();
+    assert_eq!((&d["issued_at"], &d["pages"], &d["results"], &d["pending_review"]), (&json!("2026-03-18"), &json!(2), &json!(16), &json!(3)));
+    // The same three rows wait for review as when the file is declared.
+    assert_eq!(review_against_truth(&app, &spec("zh-clinic-2026"), "zh-clinic-2026.pdf", &document_id(&pdf)), 3);
+    assert_matches_spec(&app, &spec("zh-clinic-2026"), "zh-clinic-2026.pdf", &document_id(&pdf));
+
+    // Sending the same bytes again changes nothing.
+    let before = snapshot(&app);
+    let again = app.import_auto(Some("copy.jpg".into()), &std::fs::read(fixtures("acceptance").join("zh-app-2025.screenshot-p1.jpg")).unwrap(), true).unwrap();
+    assert!(!again.created);
+    assert_eq!(snapshot(&app), before);
+    // And a rebuild from the vault files the same documents.
+    app.process(true).unwrap();
+    assert_eq!(snapshot(&app), before);
+}
+
+/// Every acceptance file gives the same lab rows whether it was declared a
+/// report or just uploaded.
+#[test]
+fn an_upload_yields_the_same_values_as_a_declared_report() {
+    // Ids hang off the vault's keyed content address, so they differ
+    // between two homes; everything read from the page must not.
+    let rows = |app: &App| {
+        let accepted = app
+            .query()
+            .run_sql(
+                "SELECT code, value_num, value_text, unit, ref_low, ref_high, flag, local_date, confidence, status,
+                        analyte_name, ref_text, value_canonical, unit_canonical, page, bbox, provider, report_date, panel
+                 FROM v_labs ORDER BY local_date, page, bbox, code",
+            )
+            .unwrap();
+        let waiting: Vec<String> = app
+            .conn()
+            .prepare(
+                "SELECT json_array(code, label, value_num, value_text, unit, local_date, page, bbox, review)
+                 FROM observations WHERE status = 'pending' ORDER BY local_date, page, bbox, code",
+            )
+            .unwrap()
+            .query_map([], |r| r.get(0))
+            .unwrap()
+            .collect::<rusqlite::Result<_>>()
+            .unwrap();
+        (accepted["rows"].clone(), waiting)
+    };
+    let mut files: Vec<String> = std::fs::read_dir(fixtures("acceptance"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+        .filter(|n| n.ends_with(".pdf") || n.ends_with(".jpg"))
+        .collect();
+    files.sort();
+    assert!(files.len() >= 15, "{files:?}");
+    let (_a, declared) = new_app();
+    let (_b, uploaded) = new_app();
+    for file in &files {
+        let bytes = std::fs::read(fixtures("acceptance").join(file)).unwrap();
+        // No language hint on either side: an upload has none to give.
+        let report = declared.import_report(Some(file.clone()), &bytes, None, true).unwrap();
+        assert_eq!(report.process.unwrap().errors().count(), 0, "{file}");
+        let raw = upload(&uploaded, file, &bytes);
+        assert_eq!(recognition(uploaded.conn(), &raw).unwrap().unwrap()["recognised"], true, "{file}");
+    }
+    let (accepted, waiting) = rows(&uploaded);
+    assert!(accepted.as_array().unwrap().len() >= 130 && !waiting.is_empty());
+    assert_eq!((accepted, waiting), rows(&declared));
+    assert_eq!(count(&uploaded, "SELECT count(*) FROM documents"), files.len() as i64);
+}
+
+/// OCR that answers from a script: rows of cells for the files it knows,
+/// an error for any other.
+struct Scripted(Vec<(Vec<u8>, Vec<Vec<&'static str>>)>);
+
+impl ModelProvider for Scripted {
+    fn name(&self) -> String {
+        "scripted".into()
+    }
+
+    fn ocr(&self, input: &DocumentInput<'_>) -> anyhow::Result<OcrDocument> {
+        let (_, rows) = self.0.iter().find(|(bytes, _)| bytes == input.bytes).ok_or_else(|| anyhow::anyhow!("cannot decode this file"))?;
+        let mut lines = Vec::new();
+        for (r, cells) in rows.iter().enumerate() {
+            for (c, text) in cells.iter().enumerate() {
+                let (x, y) = (60.0 + 300.0 * c as f64, 120.0 + 70.0 * r as f64);
+                let width = 26.0 * text.chars().count() as f64;
+                lines.push(OcrLine { text: text.to_string(), bbox: [x, y, x + width, y + 34.0], confidence: 1.0, words: Vec::new() });
+            }
+        }
+        let page = OcrPage { page: 1, width: 1080.0, height: 1920.0, source: "ocr".into(), lines, alt_lines: None };
+        Ok(OcrDocument { engine: "scripted".into(), engine_version: "1".into(), pages: vec![page] })
+    }
+}
+
+/// A PDF with `pages` empty pages.
+fn blank_pdf(pages: usize) -> Vec<u8> {
+    let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
+    let mut out = format!(
+        "%PDF-1.4\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Count {pages} /Kids [{}] >>\nendobj\n",
+        kids.join(" ")
+    );
+    for i in 0..pages {
+        out.push_str(&format!("{} 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 595 842] >>\nendobj\n", i + 3));
+    }
+    out.push_str("trailer\n<< /Root 1 0 R >>\n%%EOF\n");
+    out.into_bytes()
+}
+
+/// Most uploads are not reports. Whatever they are, they stay plain files:
+/// no document, no lab rows, nothing on the timeline, nothing to review,
+/// and no processing error for a file nobody asked to have read.
+#[test]
+fn uploads_that_are_not_reports_stay_plain_files() {
+    let jpeg = |tag: &str| [&[0xFF, 0xD8, 0xFF, 0xE0][..], tag.as_bytes()].concat();
+    let label = jpeg("a nutrition label");
+    let chat = jpeg("a chat");
+    let notes = jpeg("meeting notes");
+    let (_dir, mut app) = new_app();
+    app.set_model_provider(Box::new(Scripted(vec![
+        // Familiar words, in a table, with numbers: but not in any unit a
+        // lab reports them in.
+        (label.clone(), vec![
+            vec!["营养成分表"],
+            vec!["项目", "每100克", "NRV%"],
+            vec!["能量", "1823千焦", "22%"],
+            vec!["蛋白质", "8.0克", "13%"],
+            vec!["钠", "300毫克", "15%"],
+            vec!["钙", "120mg", "15%"],
+            vec!["铁", "4.2mg", "28%"],
+        ]),
+        // One real-looking value with nothing around it that says "report".
+        (chat.clone(), vec![vec!["今天早上自己测的"], vec!["血糖", "5.6", "mmol/L"], vec!["还可以吧"]]),
+        (notes.clone(), vec![vec!["周会纪要"], vec!["1.", "下周三", "发布"], vec!["2.", "预算", "12000"]]),
+    ])));
+
+    let reason = |app: &App, raw: &str| recognition(app.conn(), raw).unwrap().unwrap();
+    for (name, bytes) in [("label.jpg", &label), ("chat.jpg", &chat), ("notes.jpg", &notes)] {
+        let raw = upload(&app, name, bytes);
+        let run: String = app
+            .conn()
+            .query_row("SELECT outputs FROM processor_runs WHERE processor = 'report.extract' AND raw_id = ?1", [&raw], |r| r.get(0))
+            .unwrap();
+        assert_eq!(reason(&app, &raw), json!({ "recognised": false, "reason": "not_a_report" }), "{name}: {run}");
+    }
+    // The chat's glucose was read, and one bare value is not enough.
+    let chat_run: String = app
+        .conn()
+        .query_row("SELECT outputs FROM processor_runs WHERE processor = 'report.extract' AND raw_id = ?1", [upload(&app, "chat.jpg", &chat)], |r| r.get(0))
+        .unwrap();
+    let evidence = serde_json::from_str::<Value>(&chat_run).unwrap()["evidence"].clone();
+    assert_eq!(evidence, json!({ "imaging_overlay": false, "lab_rows": 1, "anchored_rows": 0, "rows_without_value": 0 }));
+
+    // A file OCR cannot decode, a format it does not take, and a PDF too
+    // long to be a checkup report (OCR is never asked about it).
+    let broken = upload(&app, "broken.png", b"\x89PNG\r\n\x1a\nnot really");
+    assert_eq!(reason(&app, &broken), json!({ "recognised": false, "reason": "ocr_failed" }));
+    let gif = upload(&app, "anim.gif", b"GIF89a......");
+    assert_eq!(reason(&app, &gif), json!({ "recognised": false, "reason": "unsupported_format" }));
+    let book = upload(&app, "manual.pdf", &blank_pdf(MAX_CANDIDATE_PAGES + 1));
+    assert_eq!(reason(&app, &book), json!({ "recognised": false, "reason": "too_many_pages" }));
+    let short = upload(&app, "leaflet.pdf", &blank_pdf(2));
+    assert_eq!(reason(&app, &short), json!({ "recognised": false, "reason": "ocr_failed" }), "short enough to be tried");
+    // Text files are not candidates at all.
+    let text = upload(&app, "notes.md", "# 血糖 5.6 mmol/L (3.9-6.1)\n".as_bytes());
+    assert_eq!(recognition(app.conn(), &text).unwrap(), None);
+
+    assert_eq!(count(&app, "SELECT count(*) FROM documents"), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM observations"), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM events WHERE type IN ('checkup', 'imaging_study')"), 0);
+    assert_eq!(count(&app, "SELECT count(*) FROM items"), 8, "each is still the file it was");
+    assert_eq!(app.query().review_queue(&ReviewQuery { all: true, ..Default::default() }).unwrap()["count"], 0);
+    assert_eq!(app.query().documents().unwrap()["count"], 0);
+}
+
+/// Where there is no OCR, or recognition is switched off, uploads are left
+/// alone rather than failing one by one, and they are read as soon as that
+/// changes.
+#[test]
+fn uploads_wait_until_they_can_be_read() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(dir.path().join("home"));
+    App::init(&home, "server", None).unwrap();
+    let configure = |provider: &str, recognise: Option<bool>| {
+        let mut config = Config::load(&home).unwrap();
+        config.ocr.provider = Some(provider.into());
+        config.ocr.recognise_uploads = recognise;
+        config.save(&home).unwrap();
+        App::open(home.clone()).unwrap()
+    };
+    let recorded = format!("recorded:{}", fixtures("acceptance").display());
+    let report_runs = |app: &App| count(app, "SELECT count(*) FROM processor_runs WHERE processor LIKE 'report.%' AND raw_id IS NOT NULL");
+
+    // No OCR on this host.
+    let app = configure("none", None);
+    let raw = upload_fixture(&app, "zh-app-2025.screenshot-p2.jpg");
+    assert_eq!(recognition(app.conn(), &raw).unwrap(), None);
+    assert_eq!((report_runs(&app), count(&app, "SELECT count(*) FROM documents"), count(&app, "SELECT count(*) FROM items")), (0, 0, 1));
+    assert!(app.process(false).unwrap().runs.is_empty(), "nothing is pending, so nothing is retried");
+    // A declared report still says why it cannot be read.
+    let bytes = std::fs::read(fixtures("acceptance").join("en-lab-2025.pdf")).unwrap();
+    let declared = app.import_report(None, &bytes, None, true).unwrap();
+    assert_eq!(declared.process.unwrap().errors().count(), 2);
+    drop(app);
+
+    // OCR, but recognition switched off.
+    let app = configure(&recorded, Some(false));
+    let report = app.process(false).unwrap();
+    assert_eq!(report.errors().count(), 0, "the declared report is read now");
+    assert_eq!(recognition(app.conn(), &raw).unwrap(), None);
+    assert_eq!(count(&app, "SELECT count(*) FROM documents"), 1);
+    drop(app);
+
+    // Switched on: the next run reads what was waiting.
+    let app = configure(&recorded, None);
+    let report = app.process(false).unwrap();
+    assert_eq!(report.errors().count(), 0);
+    assert_eq!(recognition(app.conn(), &raw).unwrap().unwrap()["recognised"], true);
+    assert_matches_spec(&app, &spec("zh-app-2025"), "zh-app-2025.screenshot-p2.jpg", &document_id(&raw));
+    assert_eq!(report_runs(&app), 4);
+    // A provider handed over by the host works the same way.
+    let mut app = configure("none", None);
+    app.set_model_provider(Box::new(Recorded::open(fixtures("acceptance")).unwrap()));
+    let other = upload_fixture(&app, "zh-viewer-2025.screenshot-p1.jpg");
+    assert_eq!(recognition(app.conn(), &other).unwrap().unwrap()["as"], "imaging_study");
 }
 
 #[test]
