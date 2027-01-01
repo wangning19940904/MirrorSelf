@@ -280,6 +280,87 @@ fn run_sql_reads_views_only() {
     assert!(q.overview().is_ok());
 }
 
+/// Names in the index's schema, for tests that must cover every table or view.
+fn schema_names(app: &App, kind: &str) -> Vec<String> {
+    app.conn()
+        .prepare("SELECT name FROM sqlite_schema WHERE type = ?1 ORDER BY name")
+        .unwrap()
+        .query_map([kind], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap()
+}
+
+#[test]
+fn run_sql_counts_rows_of_every_view() {
+    let (_dir, app) = new_app();
+    import(&app, FIXTURE, "export.xml");
+    let q = app.query();
+
+    let views = schema_names(&app, "view");
+    assert!(views.len() >= 12, "{views:?}");
+    for view in &views {
+        // SQLite reports a read that takes no column without naming the view.
+        let sql = format!("SELECT count(*) FROM {view}");
+        let counted = q.run_sql(&sql).unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+        assert_eq!(counted["rows"][0][0].as_i64().unwrap(), count(&app, &sql), "{view}");
+    }
+
+    let entities = count(&app, "SELECT count(*) FROM v_entities");
+    assert!(entities > 0);
+    for (sql, expected) in [
+        ("SELECT count(*) AS entities FROM v_entities", entities),
+        ("SELECT count(*) FROM v_entities a, v_entities b", entities * entities),
+        ("SELECT count(*) FROM (SELECT * FROM v_entities)", entities),
+        ("WITH kinds AS (SELECT DISTINCT id FROM v_entities) SELECT count(*) FROM kinds", entities),
+        ("WITH v_mine AS (SELECT DISTINCT id FROM v_entities) SELECT count(*) FROM v_mine", entities),
+        ("SELECT EXISTS (SELECT 1 FROM v_entities)", 1),
+        ("SELECT count(*) FROM json_each('[1,2,3]')", 3),
+    ] {
+        let got = q.run_sql(sql).unwrap_or_else(|e| panic!("{sql}: {e:#}"));
+        assert_eq!(got["rows"][0][0].as_i64(), Some(expected), "{sql}");
+    }
+}
+
+#[test]
+fn run_sql_cannot_reach_a_table_behind_the_views() {
+    let (_dir, app) = new_app();
+    import(&app, FIXTURE, "export.xml");
+    let q = app.query();
+
+    let mut tables = schema_names(&app, "table");
+    assert!(tables.iter().any(|t| t == "audit_log") && tables.iter().any(|t| t == "observations"));
+    // Not in the schema, but SQLite answers to these names too.
+    tables.extend(["sqlite_schema", "sqlite_master", "dbstat", "pragma_table_list"].map(String::from));
+    for t in &tables {
+        for sql in [
+            format!("SELECT * FROM {t}"),
+            format!("SELECT count(*) FROM {t}"),
+            format!("SELECT count(*) FROM main.{t}"),
+            format!("SELECT count(*) FROM \"{}\"", t.to_uppercase()),
+            format!("SELECT 1 FROM {t} LIMIT 1"),
+            // Beside a view that legitimately reads the same table.
+            format!("SELECT (SELECT count(*) FROM v_entities), (SELECT count(*) FROM {t})"),
+            format!("SELECT e.id FROM v_entities e, {t}"),
+            format!("SELECT id FROM v_entities UNION ALL SELECT count(*) FROM {t}"),
+            // A query picks its own names: one that looks like a view is not one.
+            format!("WITH v_x AS (SELECT * FROM {t}) SELECT * FROM v_x"),
+            format!("WITH v_labs AS (SELECT * FROM {t}) SELECT * FROM v_labs"),
+            format!("WITH v_x AS (SELECT count(*) AS n FROM {t}) SELECT n FROM v_x"),
+            format!("SELECT * FROM (SELECT * FROM {t}) v_x"),
+        ] {
+            match q.run_sql(&sql) {
+                Ok(v) => panic!("{sql} returned {} rows", v["row_count"]),
+                Err(e) => assert!(matches!(user_error(&e), Some(UserError::Denied(_))), "{sql}: {e:#}"),
+            }
+        }
+    }
+
+    // A name that does not exist is a mistake, not a refusal.
+    let err = q.run_sql("SELECT * FROM v_nothing").unwrap_err();
+    assert!(matches!(user_error(&err), Some(UserError::Invalid(m)) if m.contains("no such table: v_nothing")), "{err:#}");
+}
+
 #[test]
 fn the_index_is_unreadable_without_the_vault_key() {
     let dir = tempfile::tempdir().unwrap();
