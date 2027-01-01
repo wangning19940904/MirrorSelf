@@ -27,8 +27,10 @@ System Architecture v1*, plus the multi-source demo described in
   rooms in them, and daily meeting time
   ([docs/sources/feishu.md](docs/sources/feishu.md)).
 - **Files.** PDFs, text, Markdown and photos become items with a title,
-  extracted text, time and location where the file carries them. A
-  vision-capable model is optional; its answers wait for your review
+  extracted text, time and location where the file carries them. Where OCR
+  exists, the text in any screenshot, photo or scan is read too, so a
+  takeaway order or a train ticket is found by its words. A vision-capable
+  model is optional; its answers wait for your review
   ([docs/model.md](docs/model.md)).
 - **Scheduled sync.** Saved recipes pull from MCP servers and command-line
   tools on a schedule, read-only tools only, and store every response in the
@@ -305,12 +307,30 @@ viewer's overlay. `v_documents.details` then carries `recognised_by:
 no document, no lab rows, no error. A nutrition label does not pass (sodium
 in milligrams is not a lab unit), nor does one bare number in a chat.
 
+What OCR read belongs to the file's item either way:
+
+- **Text.** It is the item's text in `v_items`, `query_items` and search,
+  unless you edited the text or the file has text of its own (a PDF's text
+  layer). `v_items.text_source` says which one is shown: `user`, `rule`,
+  `ocr` or `ai`. OCR can misread a character.
+- **Status.** A file filed as a report is classified: its item has the
+  document's title and type and does not wait for review. Any other image or
+  scan stays `needs_review` until someone says what it is, and
+  `data.reason` tells `text_not_classified` (its text was read) from
+  `no_text_read` (`data.unread` says why). A camera's photo is a photo
+  whatever is written in it, so it does not wait; a screenshot does, also
+  when it records the time it was taken.
+- **Search.** A report is one hit, its document. The item has no hit of its
+  own; its file name and anything you wrote on it lead to the document.
+- **Title.** Other files keep their file name as title: the largest or first
+  line of a screenshot is as often a clock or a price as a name.
+
 - The decision is derived, never stored on the raw object, so a later
   extractor version can revise it and a rebuild reproduces it.
 - Candidates are read only where OCR exists. Without a provider they wait,
   and the first `process` (or upload) after one is configured reads all of
-  them. `[ocr] recognise_uploads = false` turns this off; `import report`
-  still works.
+  them. `[ocr] recognise_uploads = false` turns this off, the text of
+  other files included; `import report` still works.
 - PDFs over 80 pages and files over 64 MiB are not tried. A candidate OCR
   cannot read is left alone (`mirrorself process` prints why), and
   `mirrorself process --rebuild` tries again.
@@ -437,10 +457,10 @@ user interface for packs are not there.
 An uploaded report is recognised by its content, but there is no way yet to
 overrule that for a whole file: a file wrongly filed as a report has its
 values rejected one by one (`mirrorself review reject`), and bytes already
-stored as a plain file cannot be declared a report afterwards. A recognised
-upload also keeps its file item, which rules alone could not read, so it
-still shows as `needs_review` in `mirrorself items`. Screenshots of one
-visit are separate documents.
+stored as a plain file cannot be declared a report afterwards. Screenshots
+of one visit are separate documents. The text of any other screenshot is
+found, but nothing reads a shop, an amount or a date out of it: the item
+keeps its file name as title and waits for you to say what it is.
 
 The multi-source demo has been tested on synthetic data only. Nothing here
 has been run against a real Alipay export, a real GitHub account or a real

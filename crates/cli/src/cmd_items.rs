@@ -180,11 +180,13 @@ fn render_show(v: &Value) -> String {
         ("file", "file_name"),
         ("received", "received_at"),
         ("updated", "source_updated_at"),
+        ("text from", "text_source"),
     ] {
         let _ = writeln!(out, "  {label:<11} {}", text(&i[key]));
     }
     if let Some(reason) = i["data"]["reason"].as_str() {
-        let _ = writeln!(out, "  rules       {reason}");
+        let why = i["data"]["unread"].as_str().map(|w| format!(" ({w})")).unwrap_or_default();
+        let _ = writeln!(out, "  {:<11} {reason}{why}", "reason");
     }
     if let Some(t) = i["text"].as_str() {
         let _ = writeln!(out, "\n{t}\n");

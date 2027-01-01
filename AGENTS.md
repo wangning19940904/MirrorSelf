@@ -60,6 +60,8 @@ development package.
   (`*.ocr.json`). After changing a spec, the renderer or the Swift OCR helper,
   run `tools/report-fixtures/regenerate.sh` on a Mac and commit the results.
   The eval set keeps only specs and recordings; its renders are git-ignored.
+  `fixtures/reports/other` holds screenshots of things that are no report (a
+  spec with `screen` lines instead of results).
   Recordings follow the macOS that made them: for one new or changed spec,
   regenerate that spec alone (`SPEC=<id> tools/report-fixtures/regenerate.sh
   acceptance`). A spec whose analytes come from a schema pack keeps the pack
@@ -72,6 +74,10 @@ development package.
   and never make an unreadable candidate a processing error. `Source::accepts`
   keeps candidates unprocessed where OCR is missing or `[ocr]
   recognise_uploads` is off.
+- Text OCR read from an upload stays in `document_pages`; never copy it into
+  the rule-made `items` row. `files.review_apply` combines them into
+  `item_effective` (edit, rule, OCR, confirmed model value), which is what
+  `v_items` and search show.
 - A test harness that imports PDFs or images sets `[ocr] provider` to `none`
   or `recorded:<dir>`, so `cargo test` never runs Apple Vision unless
   `MIRRORSELF_LIVE_OCR=1`.

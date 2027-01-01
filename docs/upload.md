@@ -19,10 +19,13 @@ shows lab rows or an imaging viewer's overlay it is also filed as a checkup
 report or an imaging study, dated by the report and not by the upload, and
 the page says so: "Recognised as a checkup report dated 2025-08-21: 2
 values stored, 1 more to review on the hub". Values that need a second look
-wait in the review queue (`mirrorself review list`). A file that is not a report, or
-that cannot be read, simply stays a file; that is not an upload error. See
-"Uploads" under "Checkup reports" in the README for the rule and for
-`[ocr] recognise_uploads = false`, which turns recognition off.
+wait in the review queue (`mirrorself review list`). A file that is not a report
+stays a file, and the text read from it is kept with it: a screenshot of an
+order or a ticket is found by its words in search, and waits in
+`mirrorself items review` until someone says what it is. A file that cannot
+be read simply stays a file; that is not an upload error. See "Uploads"
+under "Checkup reports" in the README for the rule and for
+`[ocr] recognise_uploads = false`, which turns all of this off.
 
 ## Turn on LAN access
 
@@ -133,8 +136,8 @@ never the name, and never the file contents.
   export can take a few minutes; keep the page open until it reports the
   result. If the pipeline reports a problem, the file is still stored and the
   page shows the error next to it.
-- Where the hub has OCR, every uploaded PDF and image is read to see whether
-  it is a report, up to 80 pages and 64 MiB: on an M-series Mac mini, under
+- Where the hub has OCR, every uploaded PDF and image is read, for its text
+  and to see whether it is a report, up to 80 pages and 64 MiB: on an M-series Mac mini, under
   a second for a screenshot and about 0.7 s per scanned page. A long
   scrolling screenshot is read in bands, about a second each. A batch of
   holiday photos takes that much longer.

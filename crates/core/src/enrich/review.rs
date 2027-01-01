@@ -18,6 +18,7 @@ use serde_json::{json, Map, Value};
 use crate::crypto::random_bytes;
 use crate::error::{conflict, invalid, not_found};
 use crate::importers::files::{clean_line, truncate_chars, MAX_TEXT_CHARS, MAX_TITLE_CHARS};
+use crate::pipeline::report;
 use crate::sources::{GlobalCtx, RawCtx};
 use crate::time::now_utc_precise;
 use crate::{App, RawInput};
@@ -31,6 +32,12 @@ pub const DECISION_FORMAT: &str = "mirrorself.review/1";
 pub const OP_CONFIRM: &str = "item.confirm";
 pub const OP_REJECT: &str = "item.reject";
 pub const OP_EDIT: &str = "item.edit";
+
+/// `data.reason` of an item OCR looked at while it waits for review: its
+/// text was read and nobody has said what it is, or no text could be read
+/// (`data.unread` says why).
+pub const REASON_NOT_CLASSIFIED: &str = "text_not_classified";
+pub const REASON_NO_TEXT: &str = "no_text_read";
 
 /// Types a user may set: the rule types plus the model's.
 pub const EDIT_TYPES: &[&str] = &["document", "photo", "screenshot", "file", "other"];
@@ -297,6 +304,16 @@ struct Base {
     confidence: f64,
     method: String,
     status: String,
+    data: Map<String, Value>,
+}
+
+/// What reading a file's pixels adds to its item (`pipeline::report`).
+struct Reading {
+    text: Option<String>,
+    /// Why there is no text, when OCR could not read the file at all.
+    unread: Option<String>,
+    /// The document it was filed as: type and title.
+    filed: Option<(String, Option<String>)>,
 }
 
 struct Ann {
@@ -314,7 +331,8 @@ struct Ann {
 }
 
 /// The `files.review_apply` stage: recomputes annotation statuses and
-/// `item_effective` from `item_annotations` and `ops_log`.
+/// `item_effective` from `item_annotations`, `ops_log` and the text OCR
+/// stored for uploaded files. It never runs OCR.
 pub fn apply(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
     conn.execute("UPDATE item_annotations SET status = CASE WHEN valid = 1 THEN 'needs_review' ELSE 'invalid' END", [])?;
     conn.execute("DELETE FROM item_effective", [])?;
@@ -370,21 +388,35 @@ pub fn apply(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
     for id in annotated {
         states.entry(id).or_default();
     }
-    let mut written = 0;
+    let read: BTreeMap<String, report::FileReading> =
+        report::file_readings(conn)?.into_iter().map(|r| (r.item_id.clone(), r)).collect();
+    for id in read.keys() {
+        states.entry(id.clone()).or_default();
+    }
+    let (mut written, mut with_ocr_text) = (0, 0);
     for (item_id, st) in &states {
         let Some(base) = load_base(conn, item_id)? else { continue };
         let anns = load_annotations(conn, item_id)?;
-        write_effective(conn, item_id, &base, &anns, st)?;
+        let reading = match read.get(item_id) {
+            Some(r) => Some(Reading {
+                text: report::page_text(conn, &r.document_id)?.map(|t| truncate_chars(t, MAX_TEXT_CHARS).0),
+                unread: r.unread.clone(),
+                filed: r.filed.clone(),
+            }),
+            None => None,
+        };
+        let text_source = write_effective(conn, item_id, &base, &anns, st, reading.as_ref())?;
         written += 1;
+        with_ocr_text += u64::from(text_source == Some("ocr"));
     }
-    Ok(json!({ "ops": ops.len(), "ignored_ops": ignored, "items": written }))
+    Ok(json!({ "ops": ops.len(), "ignored_ops": ignored, "items": written, "ocr_text": with_ocr_text }))
 }
 
 fn load_base(conn: &Connection, id: &str) -> Result<Option<Base>> {
     Ok(conn
         .query_row(
             "SELECT type, subtype, category_id, title, coalesce(json_extract(data, '$.title_source'), '') = 'file_name',
-                    text, event_start, event_end, tz_offset, local_date, lat, lon, place, confidence, method, status
+                    text, event_start, event_end, tz_offset, local_date, lat, lon, place, confidence, method, status, data
              FROM items WHERE id = ?1",
             [id],
             |r| {
@@ -405,6 +437,7 @@ fn load_base(conn: &Connection, id: &str) -> Result<Option<Base>> {
                     confidence: r.get(13)?,
                     method: r.get(14)?,
                     status: r.get(15)?,
+                    data: serde_json::from_str(&r.get::<_, String>(16)?).unwrap_or_default(),
                 })
             },
         )
@@ -443,10 +476,66 @@ fn category_for(item_type: &str) -> Option<&'static str> {
     }
 }
 
-/// Field precedence: a user edit, then the rule value, then the confirmed
-/// annotation. A rule title taken from the file name and the rule type
-/// `file` (nothing known) count as missing.
-fn write_effective(conn: &Connection, item_id: &str, b: &Base, anns: &[Ann], st: &State) -> Result<()> {
+/// Whether a camera took this image: it names itself, or recorded where it
+/// was. Such a file is a photo whatever text is in view; an image without
+/// either is a screenshot or a download, and a capture time alone does not
+/// say what it shows.
+fn taken_by_camera(b: &Base) -> bool {
+    let exif = b.data.get("exif").and_then(Value::as_object);
+    b.lat.is_some() || exif.is_some_and(|e| e.contains_key("make") || e.contains_key("model"))
+}
+
+/// The item's status before anyone reviewed it. A file filed as a document
+/// is classified. Any other whose text only OCR could read is not, and waits
+/// for someone to say what it is.
+fn unreviewed_status<'a>(b: &'a Base, reading: Option<&Reading>) -> &'a str {
+    match reading {
+        Some(r) if r.filed.is_some() => "auto",
+        Some(r) if b.text.is_none() && r.text.is_some() && !taken_by_camera(b) => "needs_review",
+        _ => &b.status,
+    }
+}
+
+/// `items.data` as the item shows it once OCR looked at the file: why it
+/// waits for review, as far as reading it can tell, and nothing about that
+/// when it does not wait.
+fn data_after_reading(b: &Base, r: &Reading, status: &str, filed_title: bool) -> Map<String, Value> {
+    let mut data = b.data.clone();
+    let rule_reason = data.remove("reason");
+    if filed_title {
+        data.insert("title_source".into(), json!("document"));
+    }
+    if status != "needs_review" || r.filed.is_some() || b.text.is_some() {
+        return data;
+    }
+    if r.text.is_some() {
+        data.insert("reason".into(), json!(REASON_NOT_CLASSIFIED));
+    } else {
+        data.insert("reason".into(), json!(REASON_NO_TEXT));
+        // What rules know beats what OCR made of it: a PDF that is encrypted
+        // is why OCR failed.
+        let why = match rule_reason.as_ref().and_then(Value::as_str) {
+            Some("encrypted") => "encrypted",
+            _ => r.unread.as_deref().unwrap_or("no_text_found"),
+        };
+        data.insert("unread".into(), json!(why));
+    }
+    data
+}
+
+/// Field precedence: a user edit, then the rule value, then what OCR read,
+/// then the confirmed annotation. A rule title taken from the file name and
+/// the rule type `file` (nothing known) count as missing; a file filed as a
+/// document has that document's title and type instead. Returns where the
+/// text came from.
+fn write_effective(
+    conn: &Connection,
+    item_id: &str,
+    b: &Base,
+    anns: &[Ann],
+    st: &State,
+    reading: Option<&Reading>,
+) -> Result<Option<&'static str>> {
     let ai = st.confirmed.as_deref().and_then(|id| anns.iter().find(|a| a.id == id && a.status == "confirmed"));
     let edits = &st.edits;
     let mut used_ai = false;
@@ -464,11 +553,31 @@ fn write_effective(conn: &Connection, item_id: &str, b: &Base, anns: &[Ann], st:
         }
         rule.cloned()
     };
-    let title = pick("title", b.title.as_ref(), b.title_weak, ai.and_then(|a| a.title.as_ref()));
+    let filed = reading.and_then(|r| r.filed.as_ref());
+    let filed_title = filed.and_then(|(_, title)| title.as_ref()).filter(|_| b.title_weak || b.title.is_none());
+    let title = pick(
+        "title",
+        filed_title.or(b.title.as_ref()),
+        b.title_weak && filed_title.is_none(),
+        ai.and_then(|a| a.title.as_ref()),
+    );
     let item_type = pick("type", Some(&b.item_type), b.item_type == "file", ai.and_then(|a| a.item_type.as_ref()))
         .unwrap_or_else(|| b.item_type.clone());
-    let subtype = pick("subtype", b.subtype.as_ref(), false, ai.and_then(|a| a.subtype.as_ref()));
-    let text = pick("text", b.text.as_ref(), false, ai.and_then(|a| a.text.as_ref()));
+    let subtype =
+        pick("subtype", b.subtype.as_ref().or(filed.map(|(doc_type, _)| doc_type)), false, ai.and_then(|a| a.subtype.as_ref()));
+    let ocr_text = reading.and_then(|r| r.text.as_ref());
+    let text = pick("text", b.text.as_ref().or(ocr_text), false, ai.and_then(|a| a.text.as_ref()));
+    let text_source = text.as_ref().map(|_| {
+        if edits.contains_key("text") {
+            "user"
+        } else if b.text.is_some() {
+            "rule"
+        } else if ocr_text.is_some() {
+            "ocr"
+        } else {
+            "ai"
+        }
+    });
     let place = pick("place", b.place.as_ref(), false, ai.and_then(|a| a.place.as_ref()));
     let category = if item_type == b.item_type { b.category.clone() } else { category_for(&item_type).map(str::to_string) };
 
@@ -502,8 +611,12 @@ fn write_effective(conn: &Connection, item_id: &str, b: &Base, anns: &[Ann], st:
     } else if edited || ai.is_some() || st.item == Some("confirmed") {
         "confirmed".to_string()
     } else {
-        b.status.clone()
+        unreviewed_status(b, reading).to_string()
     };
+    let data = reading
+        .map(|r| data_after_reading(b, r, &status, filed_title.is_some() && !edits.contains_key("title")))
+        .filter(|data| *data != b.data)
+        .map(|data| Value::Object(data).to_string());
     let (method, confidence) = if edited {
         ("user".to_string(), 1.0)
     } else if used_ai {
@@ -514,8 +627,8 @@ fn write_effective(conn: &Connection, item_id: &str, b: &Base, anns: &[Ann], st:
     conn.execute(
         "INSERT INTO item_effective
            (item_id, type, subtype, category_id, title, text, event_start, event_end, tz_offset, local_date,
-            lat, lon, place, confidence, method, status, annotation_id, pending, edited)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19)",
+            lat, lon, place, confidence, method, status, annotation_id, pending, edited, text_source, data)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18, ?19, ?20, ?21)",
         params![
             item_id,
             item_type,
@@ -536,13 +649,17 @@ fn write_effective(conn: &Connection, item_id: &str, b: &Base, anns: &[Ann], st:
             ai.map(|a| a.id.clone()),
             pending as i64,
             edited,
+            text_source,
+            data,
         ],
     )?;
-    Ok(())
+    Ok(text_source)
 }
 
-/// The `files.index_items` stage: search rows for reviewed items show their
-/// effective values, and rejected items leave the index.
+/// The `files.index_items` stage: search rows for reviewed items and files
+/// OCR read show their effective values, and rejected items leave the index.
+/// (`report.index` then merges the row of a file filed as a document into
+/// that document's.)
 pub fn index(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
     conn.execute_batch(
         "DELETE FROM search_fts WHERE kind = 'item' AND ref_id IN (SELECT item_id FROM item_effective);
@@ -557,7 +674,7 @@ pub fn index(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
 
 const ITEM_COLUMNS: &str = "id, type, subtype, category, title, text, event_start, event_end, tz_offset, local_date,
     received_at, source_updated_at, lat, lon, place, data, confidence, method, status, raw_id, source, raw_kind,
-    file_name, mime, annotation_id, pending_annotations, edited";
+    file_name, mime, annotation_id, pending_annotations, edited, text_source";
 
 fn row_json(r: &rusqlite::Row<'_>) -> rusqlite::Result<Value> {
     let mut m = Map::new();
@@ -642,8 +759,9 @@ pub fn list(conn: &Connection, f: &ListFilter) -> Result<Value> {
     Ok(json!({ "count": rows.len(), "items": rows }))
 }
 
-/// What awaits review: items rules could not read and items with pending
-/// annotations, oldest first, with the pending annotations' values.
+/// What awaits review: items nobody has classified (`reason` says whether
+/// their text was read) and items with pending annotations, oldest first,
+/// with the pending annotations' values.
 pub fn queue(conn: &Connection, limit: Option<u32>) -> Result<Value> {
     let mut items = conn
         .prepare(&format!(

@@ -7,10 +7,11 @@ extracted text, event time, location and place. All of these are nullable.
 There are two tiers:
 
 1. **Rules** (always on, no model, no network). They read what a file
-   states about itself.
-2. **A model** (optional, off until you configure one). It reads what rules
-   cannot, such as scanned PDFs and photos of documents. Its answers wait for
-   your review before they change anything.
+   states about itself. Where the host has OCR, they are joined by the text
+   it reads from images and scans (see [Text from OCR](#text-from-ocr)).
+2. **A model** (optional, off until you configure one). It can say what a
+   file is, and reads what rules and OCR cannot. Its answers wait for your
+   review before they change anything.
 
 **No model is needed for the rule tier.** Without a `[model]` table nothing
 is ever sent anywhere, and files that rules cannot read are kept with status
@@ -30,9 +31,29 @@ Every item gets `method = 'rule'`, `received_at` from the raw object, and
 `needs_review` otherwise, with the reason in `data.reason` (`no_text_layer`,
 `no_metadata`, `encrypted`, `unsupported_format`, …).
 
-Not done by rules: OCR, reading encrypted PDFs, LZW-compressed PDF streams,
+Not done by rules: reading pixels, reading encrypted PDFs, LZW-compressed PDF streams,
 CID fonts without a Unicode mapping, and lab values (nothing in this
 workstream writes `observations`).
+
+## Text from OCR
+
+Where OCR exists (`[ocr]`, on macOS by default), every uploaded PDF and image
+is read on this machine to see whether it is a checkup report (README,
+"Uploads"). The text it finds belongs to the item, report or not. It is kept
+per page apart from the rule values, and the `files.review_apply` stage
+combines the two, so an index that already holds the pages gains the text on
+the next `mirrorself process` without running OCR again.
+
+| What OCR made of the file | Item |
+|---|---|
+| Filed as a report or an imaging study | `auto`, with the document's type as subtype and its title in place of the file name |
+| Text, and no report | `needs_review`, `data.reason` = `text_not_classified` |
+| No text, and the rules found no time or place | `needs_review`, `data.reason` = `no_text_read`; `data.unread` is `no_text_found`, `ocr_failed`, `too_many_pages`, `too_large`, `unsupported_format` or `encrypted` |
+| Anything, in a PDF with a text layer | as the rules made it |
+| Text, in a camera's photo with a time or a place (EXIF names the camera or a position) | `auto` as the rules made it, with the text added |
+
+Without OCR, or with `[ocr] recognise_uploads = false`, items are what the
+rules made them.
 
 ## Configuring a model
 
@@ -175,8 +196,10 @@ effective values, field by field:
 1. your edit, if any;
 2. else the rule value, if the rules found one (a title taken from the file
    name, and the type `file`, count as not found);
-3. else the value of the confirmed annotation (the latest one you confirmed);
-4. else the rule value (null).
+3. else what reading the file showed: its text, and for a file filed as a
+   report its document's title and type;
+4. else the value of the confirmed annotation (the latest one you confirmed);
+5. else the rule value (null).
 
 The event time (start, offset, local date) moves as a group. Location comes
 from rules or your edit only.
@@ -186,8 +209,9 @@ from rules or your edit only.
 value, else `rule`; `confidence` is 1.0 after an edit, the annotation's when
 it supplied a value; `status` is `needs_review` while an annotation awaits
 review, `confirmed` after a confirmation or an edit. New columns:
-`annotation_id` (the confirmed annotation in use), `pending_annotations` and
-`edited`. `v_items_all` is the same view including rejected items.
+`annotation_id` (the confirmed annotation in use), `pending_annotations`,
+`edited` and `text_source` (where `text` came from: `user`, `rule`, `ocr` or
+`ai`; null without text). `v_items_all` is the same view including rejected items.
 
 ## Guarantees
 

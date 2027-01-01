@@ -11,6 +11,10 @@
 //!   provider named on the report; `report.index` (after the search index)
 //!   adds documents and lab analytes to search.
 //!
+//! What OCR read from an uploaded file is also its item's text, whether or
+//! not it turned out to be a report: `files.review_apply` takes it from here
+//! ([`file_readings`], [`page_text`]).
+//!
 //! A file gets here in one of two ways. `import report` declares it a
 //! report (raw kind `checkup_report`): it is read, and a problem reading it
 //! is an error. An upload or `import auto` cannot know: a PDF or an image
@@ -83,7 +87,7 @@ pub static SOURCE: Source = Source {
         run: link_providers,
     }],
     post_index: &[GlobalStage {
-        processor: Processor { name: "report.index", version: "1.0.0" },
+        processor: Processor { name: "report.index", version: "1.1.0" },
         run: index_documents,
     }],
     derived_tables: &["document_pages"],
@@ -203,17 +207,30 @@ fn link_providers(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
 }
 
 /// Documents (their untrusted text included) and lab analytes in search.
+///
+/// An uploaded report is a document and an item with the same text. It is
+/// one hit, the document, which has the date, the provider and the values;
+/// its item's row leaves the index, and the words only the item has (the
+/// file name, its type, what the user wrote on it) move to the document's.
 fn index_documents(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
     conn.execute_batch(
         "DELETE FROM search_fts WHERE kind = 'metric' AND ref_id IN (SELECT code FROM codes WHERE category_id = 'labs');
          INSERT INTO search_fts (kind, ref_id, local_date, title, body)
            SELECT 'analyte', code, NULL, display, code || ' ' || coalesce(display_zh, '') || ' ' || category_id
            FROM codes WHERE category_id = 'labs';
+         DELETE FROM search_fts WHERE kind = 'item'
+           AND ref_id IN (SELECT i.id FROM items i JOIN documents d ON d.raw_id = i.raw_id WHERE i.part = '');
          INSERT INTO search_fts (kind, ref_id, local_date, title, body)
            SELECT 'document', d.id, d.issued_at, coalesce(d.title, 'Document'),
                   coalesce(d.provider_name, '') || ' ' ||
                   coalesce((SELECT group_concat(o.label, ' ') FROM observations o WHERE o.document_id = d.id), '') || ' ' ||
-                  coalesce(d.text, '')
+                  coalesce(d.text, '') ||
+                  coalesce((SELECT ' ' || v.type || ' ' || coalesce(v.subtype, '') || ' ' || coalesce(v.place, '') || ' ' ||
+                                   coalesce(i.title, '') || ' ' ||
+                                   CASE WHEN v.title IS NOT i.title AND v.title IS NOT d.title THEN coalesce(v.title, '') ELSE '' END || ' ' ||
+                                   CASE WHEN v.text_source = 'user' THEN v.text ELSE '' END
+                            FROM items i JOIN v_items v ON v.id = i.id
+                            WHERE i.raw_id = d.raw_id AND i.part = ''), '')
            FROM documents d;",
     )?;
     let documents: i64 = conn.query_row("SELECT count(*) FROM search_fts WHERE kind = 'document'", [], |r| r.get(0))?;
@@ -282,7 +299,7 @@ fn engine_label(doc: &OcrDocument) -> String {
 
 /// Stores OCR output: always the pages, and for a declared report (`meta`)
 /// its document row too. A candidate gets a row only if extraction
-/// recognises it; until then its pages are a cache nothing else reads.
+/// recognises it; its pages are its item's text either way.
 fn store_ocr(
     conn: &Connection,
     models: &dyn ModelProvider,
@@ -333,6 +350,55 @@ fn store_ocr(
         out["read"] = json!(true);
     }
     Ok(out)
+}
+
+/// What `report.ocr` and `report.extract` made of a file that has an item.
+#[derive(Debug, Clone)]
+pub(crate) struct FileReading {
+    pub item_id: String,
+    /// Where its pages are ([`page_text`]), filed as a document or not.
+    pub document_id: String,
+    /// Why OCR did not read it (`ocr_failed`, `too_many_pages`, …).
+    pub unread: Option<String>,
+    /// The document it was filed as: `doc_type` and title.
+    pub filed: Option<(String, Option<String>)>,
+}
+
+/// Every uploaded file OCR looked at. Files it did not (no OCR on this host,
+/// recognition off) are not listed, and their items stay what rules made them.
+pub(crate) fn file_readings(conn: &Connection) -> Result<Vec<FileReading>> {
+    conn.prepare(
+        "SELECT i.id, i.raw_id, pr.outputs, d.doc_type, d.title
+         FROM processor_runs pr
+         JOIN items i ON i.raw_id = pr.raw_id AND i.part = ''
+         LEFT JOIN documents d ON d.raw_id = i.raw_id
+         WHERE pr.processor = ?1 AND pr.status = 'ok'
+         ORDER BY i.id",
+    )?
+    .query_map([OCR.name], |r| {
+        let outputs: Value = r.get::<_, Option<String>>(2)?.and_then(|t| serde_json::from_str(&t).ok()).unwrap_or(Value::Null);
+        let title: Option<String> = r.get(4)?;
+        Ok(FileReading {
+            item_id: r.get(0)?,
+            document_id: document_id(&r.get::<_, String>(1)?),
+            unread: (outputs["read"] == false).then(|| outputs["reason"].as_str().unwrap_or("not_read").to_string()),
+            filed: r.get::<_, Option<String>>(3)?.map(|doc_type| (doc_type, title)),
+        })
+    })?
+    .map(|r| Ok(r?))
+    .collect()
+}
+
+/// The text of the pages stored for a file, as `documents.text` joins them;
+/// `None` when OCR found no text. Untrusted document text.
+pub(crate) fn page_text(conn: &Connection, document_id: &str) -> Result<Option<String>> {
+    let pages: Vec<String> = conn
+        .prepare_cached("SELECT text FROM document_pages WHERE document_id = ?1 ORDER BY page")?
+        .query_map([document_id], |r| r.get(0))?
+        .collect::<rusqlite::Result<_>>()?;
+    let text = pages.join("\n\n");
+    let text = text.trim_matches('\n');
+    Ok((!text.trim().is_empty()).then(|| text.to_string()))
 }
 
 fn stored_pages(conn: &Connection, document_id: &str) -> Result<Vec<OcrPage>> {

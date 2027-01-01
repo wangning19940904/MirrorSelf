@@ -1061,7 +1061,7 @@ fn a_schema_pack_in_a_home_without_reports() {
     assert!(!report.runs.is_empty() && report.runs.iter().all(|r| r.raw_id.is_none()), "nothing to extract, stages to refresh");
     let versions: BTreeMap<&str, &str> = report.runs.iter().map(|r| (r.processor.as_str(), r.version.as_str())).collect();
     let signature = app.dictionary().signature().unwrap();
-    assert_eq!(versions["report.index"], format!("1.0.0+{signature}"));
+    assert_eq!(versions["report.index"], format!("1.1.0+{signature}"));
     assert_eq!(versions["index.search"], "1.1.0", "a stage that reads no pack data keeps its plain version");
     assert_eq!(search(&app), 1);
     assert!(app.process(false).unwrap().runs.is_empty());
