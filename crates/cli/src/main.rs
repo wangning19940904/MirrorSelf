@@ -6,6 +6,7 @@
 
 mod cmd_agent;
 mod cmd_items;
+mod cmd_proposals;
 mod cmd_sync;
 mod render;
 
@@ -164,9 +165,12 @@ enum Command {
     /// Scheduled sync from MCP servers and command-line tools
     #[command(subcommand)]
     Sync(cmd_sync::SyncCmd),
-    /// For agents that run commands: the same read tools as MCP
+    /// For agents that run commands: the same tools as MCP
     #[command(subcommand)]
     Agent(cmd_agent::AgentCmd),
+    /// What agents propose to change: see it, approve it or turn it down
+    #[command(subcommand)]
+    Proposals(cmd_proposals::ProposalsCmd),
     /// MCP server
     #[command(subcommand)]
     Mcp(McpCmd),
@@ -243,7 +247,7 @@ enum RawCmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
-    /// Serve MCP (read-only tools) to a local agent
+    /// Serve MCP to a local agent: tools that read, and that propose changes
     Serve {
         /// Speak MCP over stdin/stdout (the only transport in this build)
         #[arg(long)]
@@ -302,7 +306,7 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            eprintln!("error: {}", render::plain_lines(&format!("{err:#}")));
             ExitCode::from(match user_error(&err) {
                 Some(UserError::Invalid(_)) => 2,
                 Some(UserError::NotInitialized(_)) => 3,
@@ -321,7 +325,7 @@ fn run(cli: Cli) -> Result<()> {
     let json_out = cli.json;
     let out = |v: Value, human: fn(&Value) -> String| {
         if json_out {
-            println!("{}", serde_json::to_string_pretty(&v).expect("JSON values serialize"));
+            println!("{}", render::json(&v));
         } else {
             print!("{}", human(&v));
         }
@@ -443,6 +447,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         }
         Command::Items(cmd) => cmd_items::run(app, cmd, out)?,
         Command::Sync(cmd) => cmd_sync::run(app, cmd, out)?,
+        Command::Proposals(cmd) => cmd_proposals::run(app, cmd, out)?,
         Command::Process { rebuild } => {
             let report = app.process(rebuild)?;
             out(serde_json::to_value(&report)?, render::process);

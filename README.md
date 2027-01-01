@@ -53,10 +53,14 @@ System Architecture v1*, plus the multi-source demo described in
   analytes it does not know (names as printed, a LOINC or local code, units
   and conversion factors) without a rebuild; see [Schema packs](#schema-packs).
 - **One query layer, three surfaces.** The CLI (`--json` on every read), REST
-  (`/v1`, bearer token, loopback only) and MCP over stdio (12 read-only tools,
-  the `mirrorself://schema` resource and 2 prompts). An agent can use the same
-  12 tools through the CLI instead of MCP (`mirrorself agent`). Every agent
-  and API call is written to the audit log.
+  (`/v1`, bearer token, loopback only) and MCP over stdio (16 tools, the
+  `mirrorself://schema` resource and 2 prompts). An agent can use the same 16
+  tools through the CLI instead of MCP (`mirrorself agent`). Every agent and
+  API call is written to the audit log.
+- **Agents propose, you decide.** An agent can suggest how to file an item, a
+  data format or a source to sync. You see exactly what would change, and
+  nothing takes effect before you approve it; see
+  [Let an agent propose changes](#let-an-agent-propose-changes).
 
 ## Quick start
 
@@ -123,13 +127,14 @@ decrypted. Set `MIRRORSELF_HOME` or pass `--home` to use another directory.
 ## Connect an agent
 
 An agent connects through MCP or through the command line. Both give it the
-same 12 read-only tools, the same results and the same audit log.
+same 16 tools, the same results and the same audit log. Of the tools, 13 only
+read and 3 propose changes that wait for you.
 
 | | MCP | Command line |
 | --- | --- | --- |
 | Works with | Any MCP client, including chat apps without a shell | Any agent that can run commands |
 | Setup | Register a server | Save a guide where the agent looks for instructions |
-| What the agent can reach | Only the 12 tools | Whatever its shell can: see [Limits](#limits-of-the-command-line) |
+| What the agent can reach | Only the 16 tools | Whatever its shell can: see [Limits](#limits-of-the-command-line) |
 
 ### MCP
 
@@ -183,8 +188,8 @@ mirrorself agent call get_metric_series --client codex '{"metric": "ms:resting_h
 ```
 
 The result is JSON on stdout. A failed call prints its reason on stderr and
-exits with 2 (bad arguments), 3 (no home), 4 (not found), 6 (not permitted)
-or 1 (anything else). `--client`, or the `MIRRORSELF_CLIENT` variable, is the
+exits with 2 (bad arguments), 3 (no home), 4 (not found), 5 (in conflict with
+what is already there), 6 (not permitted) or 1 (anything else). `--client`, or the `MIRRORSELF_CLIENT` variable, is the
 name that `mirrorself audit` shows; the agent states it itself, so it is a
 label and not proof of who called.
 
@@ -192,11 +197,40 @@ label and not proof of who called.
 
 - It is a convenience, not a boundary. An agent with a shell runs as you: it
   can also run the other `mirrorself` commands, which are not logged as agent
-  access, and read the files in your home, `vault.key` included. The guide
+  access, and read the files in your home, `vault.key` included. That covers
+  `mirrorself proposals approve`: it could approve its own proposal. The guide
   tells it to use only `agent` commands, but nothing enforces that. To confine
-  an agent to the 12 tools, connect it through MCP and give it no shell.
+  an agent to the 16 tools, connect it through MCP and give it no shell.
 - The agent needs write access to the MirrorSelf home, because every call is
   logged. In a sandbox that forbids it, calls fail and return nothing.
+
+### Let an agent propose changes
+
+Ask an agent to sort the files nobody has classified, to set up a format for
+your receipts, or to fetch something on a schedule. It proposes, and the
+proposal waits for you:
+
+```bash
+mirrorself proposals approve
+```
+
+This prints each waiting proposal in full and asks: the item before and after,
+the whole format, or the source's command or URL with every argument, its
+schedule and the secrets it needs. Nothing takes effect before you say yes, and
+a proposed source is never run before that, not even to test it.
+
+| Command | Purpose |
+| --- | --- |
+| `mirrorself proposals list [--all]` | What waits for you; `--all` adds what you decided |
+| `mirrorself proposals show <id>` | Everything one would change, and the code that approves it |
+| `mirrorself proposals approve [<id>…] [--code CODE]` | Apply it. Asks at a terminal; anywhere else it needs the code |
+| `mirrorself proposals reject <id> [--reason TEXT]` | Turn it down. The agent can read why |
+
+Approval protects you only where the agent is limited to the MCP server or to
+`mirrorself agent`. An agent with a shell can run any `mirrorself` command,
+this one included. Read a proposed source with care: an agent may have been
+talked into it by a file it read. [docs/proposals.md](docs/proposals.md) has
+the details.
 
 ## REST API
 

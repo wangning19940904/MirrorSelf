@@ -12,11 +12,11 @@ use mirrorself_core::sync::{self, state, SecretStore};
 use mirrorself_core::App;
 use serde_json::{json, Value};
 
-use crate::render::Out;
+use crate::render::{plain, Out};
 
 #[derive(Subcommand)]
 pub enum SyncCmd {
-    /// List the sync recipes in mirrorself.toml with their state
+    /// List the sync recipes in mirrorself.toml and recipes/ with their state
     List,
     /// Run one recipe now, or every recipe that is due
     Run {
@@ -149,7 +149,7 @@ fn text(v: &Value) -> &str {
 fn render_list(v: &Value) -> String {
     let recipes = v["recipes"].as_array().map(Vec::as_slice).unwrap_or_default();
     if recipes.is_empty() {
-        return "No sync recipes configured. Add [[sync]] tables to mirrorself.toml (see docs/sync.md).\n".into();
+        return "No sync recipes configured. Add [[sync]] tables to mirrorself.toml or to a file in recipes/ (see docs/sync.md).\n".into();
     }
     let mut out = String::new();
     for r in recipes {
@@ -175,7 +175,10 @@ fn render_list(v: &Value) -> String {
             text(&r["kind"]),
             status
         );
-        let _ = writeln!(out, "    {what}");
+        let _ = writeln!(out, "    {}", plain(&what));
+        if text(&r["written_in"]) != "mirrorself.toml" {
+            let _ = writeln!(out, "    from {}", text(&r["written_in"]));
+        }
         let _ = writeln!(
             out,
             "    cursor {}  last success {}",

@@ -17,6 +17,54 @@ fn s(v: &Value) -> String {
     }
 }
 
+/// Text from outside, safe to print: characters that a terminal acts on,
+/// that reorder text or that do not show are written as `\u{…}`, line breaks
+/// included.
+pub fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() || is_invisible(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// [`plain`] for text of several lines, such as an error that quotes a file.
+pub fn plain_lines(s: &str) -> String {
+    s.split('\n').map(plain).collect::<Vec<_>>().join("\n")
+}
+
+/// JSON for `--json`, which people also read in a terminal. What `plain`
+/// escapes is written as `\uXXXX`, so a parser reads the same value.
+pub fn json(v: &Value) -> String {
+    let text = serde_json::to_string_pretty(v).expect("JSON values serialize");
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\n' && (c.is_control() || is_invisible(c)) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// Format characters (Unicode category Cf), line and paragraph separators,
+/// variation selectors, and letters that are drawn as nothing.
+fn is_invisible(c: char) -> bool {
+    matches!(c,
+        '\u{ad}' | '\u{34f}' | '\u{600}'..='\u{605}' | '\u{61c}' | '\u{6dd}' | '\u{70f}' | '\u{890}'..='\u{891}' | '\u{8e2}'
+        | '\u{115f}'..='\u{1160}' | '\u{17b4}'..='\u{17b5}' | '\u{180b}'..='\u{180f}' | '\u{200b}'..='\u{200f}'
+        | '\u{2028}'..='\u{202e}' | '\u{2060}'..='\u{206f}' | '\u{2800}' | '\u{3164}' | '\u{fe00}'..='\u{fe0f}' | '\u{feff}'
+        | '\u{ffa0}' | '\u{fff0}'..='\u{fffb}' | '\u{110bd}' | '\u{110cd}' | '\u{13430}'..='\u{1343f}' | '\u{1bca0}'..='\u{1bca3}'
+        | '\u{1d173}'..='\u{1d17a}' | '\u{e0000}'..='\u{e0fff}')
+}
+
 pub fn pretty(v: &Value) -> String {
     format!("{}\n", serde_json::to_string_pretty(v).unwrap_or_default())
 }
@@ -519,4 +567,26 @@ pub fn eval(v: &Value) -> String {
         s(&t["documents"])
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_cannot_move_hide_or_reorder_anything() {
+        // Erase the line, 8-bit CSI, carriage return, backspace, DEL.
+        assert_eq!(plain("rm\u{1b}[2K\u{9b}1A\rls\u{8}\u{7f}"), "rm\\u{1b}[2K\\u{9b}1A\\u{d}ls\\u{8}\\u{7f}");
+        // Right-to-left override, zero-width space, tag and filler letters.
+        assert_eq!(plain("a\u{202e}b\u{200b}c\u{e0041}\u{3164}"), "a\\u{202e}b\\u{200b}c\\u{e0041}\\u{3164}");
+        assert_eq!(plain("示例咖啡店 – café №1\u{3000}😀"), "示例咖啡店 – café №1\u{3000}😀");
+    }
+    #[test]
+    fn json_output_hides_nothing_and_keeps_its_value() {
+        let v = serde_json::json!({ "a": "x\u{9b}2K\u{7f}\u{202e}\u{e0041}\n", "b": [1, "示例"] });
+        let text = json(&v);
+        assert!(text.contains(r#""x\u009b2K\u007f\u202e\udb40\udc41\n""#), "{text}");
+        assert!(text.contains("示例") && text.lines().count() == 7);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), v);
+    }
 }

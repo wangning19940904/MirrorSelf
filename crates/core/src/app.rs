@@ -184,7 +184,7 @@ impl App {
     /// has since edited (two processes with different packs would each undo
     /// the other's extraction). A pack that no longer validates is an
     /// error, and the dictionary in use stays.
-    fn refresh_dictionary(&self) -> Result<Arc<Dictionary>> {
+    pub fn refresh_dictionary(&self) -> Result<Arc<Dictionary>> {
         let fresh = Dictionary::load(&self.home.schema_dir())?;
         let current = self.dictionary();
         if fresh.signature() == current.signature() {
@@ -323,10 +323,28 @@ impl App {
         })
     }
 
-    /// Runs the pipeline, with the schema packs as they are on disk now.
+    /// Runs the pipeline, with the schema packs and the sync recipes as they
+    /// are on disk now: a server opened before the user approved a source
+    /// must not read its responses without the recipe's rules. Recipes that
+    /// do not load leave the ones read before in use.
     pub fn process(&self, rebuild: bool) -> Result<ProcessReport> {
         let labs = self.refresh_dictionary()?;
-        pipeline::process(&self.conn, &self.vault, &self.config, self.models.as_ref(), &labs, rebuild)
+        let mut config = self.config.clone();
+        if let Ok(now) = Config::load(&self.home) {
+            config.sync = now.sync;
+        }
+        pipeline::process(&self.conn, &self.vault, &config, self.models.as_ref(), &labs, rebuild)
+    }
+
+    /// Runs only the per-object processors of one raw object just stored
+    /// ([`pipeline::process_object`]). Returns what they failed with.
+    pub(crate) fn process_object(&self, raw_id: &str, kind: &str) -> Result<()> {
+        let labs = self.dictionary();
+        let runs = pipeline::process_object(&self.conn, &self.vault, &self.config, self.models.as_ref(), &labs, raw_id, kind)?;
+        match runs.into_iter().find_map(|r| r.error) {
+            Some(error) => Err(anyhow::anyhow!(error)),
+            None => Ok(()),
+        }
     }
 
     /// Runs the configured provider's OCR on a file without importing it

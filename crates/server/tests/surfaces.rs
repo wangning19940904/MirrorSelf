@@ -39,9 +39,17 @@ fn mcp_lifecycle_tools_resources_and_audit() {
 
     let tools = rpc(&app, &mut s, 2, "tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
-    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
+    let proposing = ["propose_filing", "propose_format", "propose_source"];
+    for t in tools {
+        let expected = if proposing.contains(&t["name"].as_str().unwrap()) {
+            json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false })
+        } else {
+            json!({ "readOnlyHint": true, "openWorldHint": false })
+        };
+        assert_eq!(t["annotations"], expected, "{}", t["name"]);
+    }
 
     let series = rpc(&app, &mut s, 3, "tools/call", json!({
         "name": "get_metric_series",

@@ -869,6 +869,107 @@ fn streamable_http_round_trip_with_a_bearer_token_in_both_eras() {
     assert_eq!(header(&seen[1].headers, "mcp-session-id"), None);
 }
 
+// ------------------------------------------------------ <home>/recipes/
+
+fn simple_recipe(env: &Env, name: &str) -> String {
+    format!(
+        "[[sync]]\nname = \"{name}\"\nadapter = \"cli\"\nsource = \"feishu\"\nkind = \"cli_response\"\ninterval = \"1h\"\n\
+         [sync.cli]\nprogram = \"sh\"\nargs = [\"{}\"]\n[sync.cli.env]\nFAKE_CLI_OUTPUT = \"{}\"\nFAKE_CLI_LOG = \"{}\"\n\
+         [sync.items]\nkey_field = \"id\"\n",
+        fx("fake_cli.sh"),
+        fx("calendar.json"),
+        env.path(&format!("{name}.log")).display(),
+    )
+}
+
+#[test]
+fn recipes_in_their_own_files_load_next_to_those_in_the_config() {
+    let env = Env::new();
+    let dir = env.home.recipes_dir();
+    std::fs::create_dir(&dir).unwrap();
+    let write = |file: &str, text: &str| std::fs::write(dir.join(file), text).unwrap();
+    write("b.toml", &simple_recipe(&env, "second"));
+    write("a.toml", &simple_recipe(&env, "first"));
+    // Not recipes: a hidden file, another extension, a directory.
+    write(".draft.toml", "not toml");
+    write("notes.txt", "not toml");
+    std::fs::create_dir(dir.join("old.toml")).unwrap();
+    let app = env.open(&simple_recipe(&env, "own"));
+    let names = |c: &Config| c.sync.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+    assert_eq!(names(app.config()), ["own", "first", "second"]);
+    let listed = sync::list(&app, t("2026-11-02T10:00:00Z")).unwrap();
+    let places: Vec<&str> = listed["recipes"].as_array().unwrap().iter().map(|r| r["written_in"].as_str().unwrap()).collect();
+    assert_eq!(places, ["mirrorself.toml", dir.join("a.toml").to_str().unwrap(), dir.join("b.toml").to_str().unwrap()]);
+    assert_eq!(sync::run_recipe(&app, "second", t("2026-11-02T10:00:00Z")).unwrap().status, "ok");
+    assert_eq!(count(&app, "SELECT count(*) FROM v_items"), 3);
+
+    // Saving the config leaves them where they are.
+    app.config().save(&env.home).unwrap();
+    let own = std::fs::read_to_string(env.home.config_path()).unwrap();
+    assert!(own.contains("\"own\"") && !own.contains("\"first\"") && !own.contains("\"second\""), "{own}");
+    assert_eq!(Config::load(&env.home).unwrap().sync, app.config().sync);
+
+    // A name twice: the error names both places.
+    write("b.toml", &simple_recipe(&env, "own"));
+    let clash = runner::check_config(&Config::load(&env.home).unwrap()).unwrap_err().to_string();
+    assert_eq!(
+        clash,
+        format!("two [[sync]] recipes are named 'own', one in mirrorself.toml and one in {}; names must be unique", dir.join("b.toml").display())
+    );
+    write("b.toml", &simple_recipe(&env, "first"));
+    let clash = runner::check_config(&Config::load(&env.home).unwrap()).unwrap_err().to_string();
+    assert_eq!(
+        clash,
+        format!("two [[sync]] recipes are named 'first', one in {} and one in {}; names must be unique", dir.join("a.toml").display(), dir.join("b.toml").display())
+    );
+
+    // Only recipes may be in there, and a bad file is named.
+    for (text, expected) in [("[server]\nport = 1\n", "unknown field `server`"), ("[[sync]]\nname = \"x\"\n", "missing field `adapter`")] {
+        write("b.toml", text);
+        let e = format!("{:#}", Config::load(&env.home).unwrap_err());
+        assert!(e.contains(&format!("parsing {}", dir.join("b.toml").display())) && e.contains(expected), "{e}");
+    }
+}
+
+#[test]
+fn a_recipe_cannot_store_what_counts_as_a_decision() {
+    for kind in ["review_decision", "model_output", "user_op", "item_filing", "agent_proposal", "proposal_decision"] {
+        let e = parse_err(&VALID_CLI.replace("feishu_calendar_events", kind));
+        assert!(e.contains(&format!("kind \"{kind}\" is reserved for what MirrorSelf itself records")), "{e}");
+    }
+}
+
+#[test]
+fn a_running_daemon_follows_the_recipes_on_disk() {
+    use std::cell::RefCell;
+    let env = Env::new();
+    let app = env.open(&simple_recipe(&env, "own"));
+    std::fs::create_dir(env.home.recipes_dir()).unwrap();
+    let file = env.home.recipes_dir().join("approved.toml");
+    let seen: RefCell<Vec<(String, String, Option<String>)>> = RefCell::default();
+    // One round each time: it stops once it has reported that many more.
+    let round = |expected: usize| {
+        let until = seen.borrow().len() + expected;
+        runner::daemon(&app, &|| seen.borrow().len() >= until, &mut |o| {
+            seen.borrow_mut().push((o.recipe.clone(), o.status.clone(), o.error.clone()));
+        })
+        .unwrap();
+        seen.borrow()[until - expected..].to_vec()
+    };
+    // `app` was opened before this file was there.
+    std::fs::write(&file, simple_recipe(&env, "approved")).unwrap();
+    let ran = round(2);
+    assert_eq!(ran, [("own".into(), "ok".into(), None), ("approved".into(), "ok".into(), None)]);
+
+    // A file that does not load is reported, and what was loaded goes on.
+    std::fs::write(&file, "[[sync]]\n").unwrap();
+    app.conn().execute("DELETE FROM sync_state", []).unwrap();
+    let ran = round(2);
+    assert_eq!((ran[0].0.as_str(), ran[0].1.as_str()), ("(recipes)", "error"));
+    assert!(ran[0].2.as_ref().unwrap().contains(&format!("parsing {}", file.display())), "{ran:?}");
+    assert_eq!(ran[1], ("own".into(), "ok".into(), None));
+}
+
 #[test]
 fn the_recipes_in_the_docs_parse() {
     let doc = std::fs::read_to_string(concat!(env!("CARGO_MANIFEST_DIR"), "/../../docs/sync.md")).unwrap();

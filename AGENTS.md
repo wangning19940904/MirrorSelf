@@ -102,6 +102,11 @@ development package.
   Never bump a processor's version for a pack change.
 - User decisions are ops (`ops.rs`): stored in the vault and `ops_log`,
   replayed by the `ops.replay` stage. Never write review state anywhere else.
+- An agent changes nothing itself. What it suggests is a proposal
+  (`proposals.rs`, `docs/proposals.md`): checked with the code that checks the
+  real thing, shown in full, applied once by `proposals::approve` with the code
+  of what was shown. No tool approves, and nothing proposed runs before that.
+  Text from a proposal goes to a terminal only through `render::plain`.
 - All reads by agents and API clients go through `mirrorself_server::tools::call`,
   which writes the audit log. MCP, REST and `mirrorself agent call` are thin
   wrappers over it: add a tool to `tools::TOOLS` and MCP and the CLI both have
