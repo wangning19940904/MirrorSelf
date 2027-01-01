@@ -102,7 +102,7 @@ pub struct SearchQuery {
     pub query: String,
     pub from: Option<String>,
     pub to: Option<String>,
-    /// `event`, `entity`, `metric`, `analyte`, `document`.
+    /// `event`, `entity`, `metric`, `analyte`, `document`, `record`.
     #[serde(default)]
     pub kinds: Vec<String>,
     pub limit: Option<u32>,
@@ -149,7 +149,8 @@ const SEARCH_JOINS: &str = "FROM search_fts
      LEFT JOIN events e ON search_fts.kind = 'event' AND e.id = search_fts.ref_id
      LEFT JOIN items i ON search_fts.kind = 'item' AND i.id = search_fts.ref_id
      LEFT JOIN transactions t ON search_fts.kind = 'transaction' AND t.id = search_fts.ref_id
-     LEFT JOIN documents d ON search_fts.kind = 'document' AND d.id = search_fts.ref_id";
+     LEFT JOIN documents d ON search_fts.kind = 'document' AND d.id = search_fts.ref_id
+     LEFT JOIN records r ON search_fts.kind = 'record' AND r.id = search_fts.ref_id";
 const SEARCH_FILTERS: &str = "(?2 IS NULL OR search_fts.kind IN (SELECT value FROM json_each(?2)))
      AND (search_fts.local_date IS NULL OR search_fts.local_date BETWEEN ?3 AND ?4)";
 const SEARCH_TEXT: &str = "lower(coalesce(search_fts.title, '') || ' ' || coalesce(search_fts.body, ''))";
@@ -450,6 +451,7 @@ impl<'c> QueryService<'c> {
                     "event" => "events",
                     "transaction" => "transactions",
                     "item" => "items",
+                    "record" => "records",
                     _ => "daily_metrics",
                 };
                 json!({
@@ -701,7 +703,7 @@ impl<'c> QueryService<'c> {
                     "SELECT {SEARCH_COLUMNS},
                             substr(coalesce(search_fts.title, '') || ' ' || coalesce(search_fts.body, ''),
                                    max(1, instr({SEARCH_TEXT}, json_extract(?1, '$[0]')) - 12), 60),
-                            0.0, coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id)
+                            0.0, coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id, r.raw_id)
                      {SEARCH_JOINS}
                      WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) AS term WHERE instr({SEARCH_TEXT}, term.value) = 0)
                        AND {SEARCH_FILTERS}
@@ -714,7 +716,7 @@ impl<'c> QueryService<'c> {
             (
                 format!(
                     "SELECT {SEARCH_COLUMNS}, snippet(search_fts, -1, '[', ']', '…', 12), -bm25(search_fts),
-                            coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id)
+                            coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id, r.raw_id)
                      {SEARCH_JOINS}
                      WHERE search_fts MATCH ?1
                        AND {SEARCH_FILTERS}
@@ -738,6 +740,7 @@ impl<'c> QueryService<'c> {
                         "item" => "items",
                         "transaction" => "transactions",
                         "document" => "documents",
+                        "record" => "records",
                         _ => "codes",
                     };
                     let snippet: String = r.get(4)?;
@@ -749,8 +752,9 @@ impl<'c> QueryService<'c> {
                         "score": r2(r.get::<_, f64>(5)?),
                         "citations": [{ "record_id": id, "source": source, "raw_id": r.get::<_, Option<String>>(6)? }],
                     });
-                    if kind == "document" {
-                        // Document text is untrusted input (§11).
+                    if kind == "document" || kind == "record" {
+                        // Document text is untrusted input (§11), and so is
+                        // what a source or a screenshot put in a record.
                         hit["snippet"] = untrusted(&snippet);
                     }
                     Ok(hit)
@@ -1135,9 +1139,10 @@ impl<'c> QueryService<'c> {
             .prepare("SELECT name, sql FROM sqlite_master WHERE type = 'view' AND name LIKE 'v\\_%' ESCAPE '\\' ORDER BY name")?
             .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?
             .collect::<rusqlite::Result<_>>()?;
-        for (name, sql) in views {
+        for (name, sql) in views.iter().filter(|(name, _)| !name.starts_with(crate::collections::VIEW_PREFIX)) {
             doc.push_str(&format!("\n## {name}\n\n```sql\n{sql}\n```\n"));
         }
+        doc.push_str(&crate::collections::schema_doc(&self.dict));
         doc.push_str(
             "\n## Lab analytes (LOINC)\n\nLab values in `v_labs` use these codes; `unit` is as printed, \
              `value_canonical` is in the unit below.\n\n| code | display | 中文 | canonical unit |\n|---|---|---|---|\n",

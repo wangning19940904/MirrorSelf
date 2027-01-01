@@ -95,6 +95,19 @@ development package.
   the format changes, change `examples/schema/`, the README section and the
   tests in `labs/packs.rs` with it, and add a `format` number if old packs
   would read differently.
+- `[[collection]]` in a pack defines a kind of record (`collections.rs`).
+  Records have no table per kind: `collections.records` rebuilds `records`
+  from synced items and filings, and `v_c_<id>` is generated from ids that
+  passed `collections::check_id`, the only text from a pack that reaches SQL.
+  Whether a value fits a field is decided in `collections/value.rs` for every
+  origin; one that does not is never rounded, cut or dropped without a note
+  in `records.problems`.
+- `Dictionary::packs` and `signature` cover only packs that add analytes, so
+  a collection never re-extracts a report; `collections_signature` is the one
+  for formats. Settings a stage reads from `mirrorself.toml` and applies to
+  stored records go in `Source::settings`.
+- The packs in `examples/schema/` are compiled in (`labs/presets.rs`): a new
+  one needs an entry there.
 - A processor or stage that reads the dictionary says so in its source's
   `Source::data`. The packs' signature then becomes part of the version
   recorded with each run (`1.2.0+packs.<hash>`), so a pack edit re-runs it
