@@ -2,7 +2,9 @@
 // files the tests import: a PDF with a text layer, a scanned (image-only) PDF,
 // phone-style photos of each page, phone screenshots (a clinic app's result
 // page per spec page, or an imaging viewer), and a long screenshot (every
-// page stitched into one tall image). Fake data only; see regenerate.sh.
+// page stitched into one tall image). A spec with `screen` is a screenshot of
+// something that is no report (fixtures/reports/other). Fake data only; see
+// regenerate.sh.
 //
 //   swiftc -O tools/report-fixtures/render.swift -o /tmp/render-reports
 //   /tmp/render-reports fixtures/reports/acceptance/zh-checkup-2024.json ...
@@ -56,6 +58,15 @@ struct Viewer: Decodable {
     let bottomRight: [String]
     let thumbnail: String
 }
+/// One line of text on a screen that is no report: an order, a ticket.
+struct ScreenLine: Decodable {
+    let text: String
+    let x: Double
+    let top: Double
+    let size: Double
+    let right: Bool?
+    let bold: Bool?
+}
 struct Spec: Decodable {
     let id: String
     let language: String
@@ -71,6 +82,7 @@ struct Spec: Decodable {
     let clock: String?
     let link: String?
     let viewer: Viewer?
+    let screen: [ScreenLine]?
 }
 
 let pageW: CGFloat = 595, pageH: CGFloat = 842
@@ -444,6 +456,17 @@ func drawViewer(_ spec: Spec, _ v: Viewer) -> CGImage {
     return ctx.makeImage()!
 }
 
+/// Any other app's screen: the spec's lines where it puts them.
+func drawScreen(_ spec: Spec, _ lines: [ScreenLine]) -> CGImage {
+    let ctx = screen()
+    let ink = rgb(0.12, 0.12, 0.14)
+    statusBar(ctx, spec, ink)
+    for l in lines {
+        put(ctx, l.text, x: CGFloat(l.x), top: CGFloat(l.top), screenFont(CGFloat(l.size), bold: l.bold ?? false), ink, l.right == true ? .right : .left)
+    }
+    return ctx.makeImage()!
+}
+
 func writeJPEG(_ url: URL, _ image: CGImage, quality: Double) {
     let dest = CGImageDestinationCreateWithURL(url as CFURL, UTType.jpeg.identifier as CFString, 1, nil)!
     CGImageDestinationAddImage(dest, image, [kCGImageDestinationLossyCompressionQuality: quality] as CFDictionary)
@@ -479,6 +502,9 @@ for path in CommandLine.arguments.dropFirst() {
         case "screenshot":
             if let v = spec.viewer {
                 writeJPEG(dir.appendingPathComponent("\(spec.id).screenshot-p1.jpg"), drawViewer(spec, v), quality: 0.85)
+            }
+            if let lines = spec.screen {
+                writeJPEG(dir.appendingPathComponent("\(spec.id).screenshot-p1.jpg"), drawScreen(spec, lines), quality: 0.6)
             }
             for i in 0..<n where spec.viewer == nil {
                 writeJPEG(dir.appendingPathComponent("\(spec.id).screenshot-p\(i + 1).jpg"), drawAppPage(spec, i), quality: 0.85)

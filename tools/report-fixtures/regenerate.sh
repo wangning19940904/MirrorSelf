@@ -2,7 +2,7 @@
 # Regenerates the synthetic checkup-report fixtures. macOS only: rendering
 # uses CoreGraphics and OCR uses Apple Vision. Fake data only.
 #
-#   tools/report-fixtures/regenerate.sh            # acceptance + eval sets
+#   tools/report-fixtures/regenerate.sh            # acceptance + eval + other sets
 #   tools/report-fixtures/regenerate.sh acceptance # one set
 #   SPEC=zh-pack-2026 tools/report-fixtures/regenerate.sh acceptance  # one spec
 #
@@ -12,11 +12,12 @@
 # generated and is left in place.
 #
 # fixtures/reports/acceptance keeps the rendered files (the tests import
-# them); fixtures/reports/eval keeps only the specs and the recorded OCR
+# them), and so does fixtures/reports/other, which holds screenshots of
+# things that are not reports; fixtures/reports/eval keeps only the specs and the recorded OCR
 # (the rendered files are reproducible and large; see .gitignore).
 set -eu
 cd "$(dirname "$0")/../.."
-sets=${*:-acceptance eval}
+sets=${*:-acceptance eval other}
 
 cargo build -q -p mirrorself-cli
 bin=target/debug/mirrorself

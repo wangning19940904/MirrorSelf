@@ -1,0 +1,107 @@
+{
+  "id": "zh-train-2026",
+  "language": "zh",
+  "provider": "",
+  "title": "车票详情",
+  "header": [],
+  "columns": [],
+  "pages": [],
+  "outputs": [
+    "screenshot"
+  ],
+  "clock": "07:32",
+  "screen": [
+    {
+      "text": "电子客票",
+      "x": 60,
+      "top": 180,
+      "size": 52,
+      "bold": true
+    },
+    {
+      "text": "云杉南站",
+      "x": 60,
+      "top": 360,
+      "size": 56,
+      "bold": true
+    },
+    {
+      "text": "G1234",
+      "x": 470,
+      "top": 372,
+      "size": 44
+    },
+    {
+      "text": "青松东站",
+      "x": 1000,
+      "top": 360,
+      "size": 56,
+      "right": true,
+      "bold": true
+    },
+    {
+      "text": "08:15",
+      "x": 60,
+      "top": 460,
+      "size": 48
+    },
+    {
+      "text": "11:52",
+      "x": 1000,
+      "top": 460,
+      "size": 48,
+      "right": true
+    },
+    {
+      "text": "2026年11月28日 星期六",
+      "x": 60,
+      "top": 560,
+      "size": 36
+    },
+    {
+      "text": "测试乘客",
+      "x": 60,
+      "top": 720,
+      "size": 40
+    },
+    {
+      "text": "成人票",
+      "x": 1000,
+      "top": 720,
+      "size": 40,
+      "right": true
+    },
+    {
+      "text": "05车 12A号",
+      "x": 60,
+      "top": 810,
+      "size": 40
+    },
+    {
+      "text": "二等座",
+      "x": 1000,
+      "top": 810,
+      "size": 40,
+      "right": true
+    },
+    {
+      "text": "检票口 B7",
+      "x": 60,
+      "top": 900,
+      "size": 40
+    },
+    {
+      "text": "¥318.50",
+      "x": 1000,
+      "top": 900,
+      "size": 40,
+      "right": true
+    },
+    {
+      "text": "Platform gate closes 5 minutes before departure",
+      "x": 60,
+      "top": 1040,
+      "size": 32
+    }
+  ]
+}
