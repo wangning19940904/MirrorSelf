@@ -32,6 +32,11 @@ review, no unflagged errors) runs in `cargo test`; for a per-file report:
 cargo run -q -p mirrorself-cli -- dev eval-reports fixtures/reports/eval
 ```
 
+The macOS app (`apps/macos`, SwiftUI, macOS 14+) is not part of the cargo
+workspace or CI. Build it with `apps/macos/build.sh` on a Mac with Xcode. It
+and the web console (`crates/server/assets/console`) only read through the
+REST API; render API data as text, never as HTML.
+
 The index uses SQLCipher (`rusqlite` with `bundled-sqlcipher`). On macOS it
 builds against CommonCrypto or Homebrew OpenSSL; on Linux install the OpenSSL
 development package.

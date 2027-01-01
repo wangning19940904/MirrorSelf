@@ -7,3 +7,6 @@
 # only their specs and recorded OCR are kept.
 /fixtures/reports/eval/*.pdf
 /fixtures/reports/eval/*.jpg
+# macOS app build output (apps/macos/build.sh)
+/apps/macos/.build/
+/apps/macos/build/
