@@ -1,0 +1,2 @@
+-- MirrorSelf index, schema v11: what agents propose and what the user decided.
+-- Reserved by docs/extension-plan.md; its workstream fills it in.

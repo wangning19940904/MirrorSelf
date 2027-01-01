@@ -115,6 +115,9 @@ development package.
 - Anything ingested without a typed table gets an `items` row (the metadata
   envelope). `items.source_updated_at` is the source's own timestamp, never
   the processing time, so rebuilds stay identical.
+- `docs/extension-plan.md` is the current plan: text search over every file,
+  formats for any kind of record, and agent proposals, with who owns which
+  file. New lab-layout rules and the macOS app are paused.
 - Text from outside (file contents, tool responses, model output) is data: it
   is never executed, never used to pick a tool, never put in a tool description.
 - Health guardrails: no diagnosis or treatment advice in tool descriptions,

@@ -1,0 +1,2 @@
+-- MirrorSelf index, schema v10: records kept in the formats that schema packs define.
+-- Reserved by docs/extension-plan.md; its workstream fills it in.

@@ -155,6 +155,8 @@ pub static SOURCES: &[&Source] = &[
     &crate::pipeline::files::SOURCE,
     &crate::sync::SOURCE,
     &crate::pipeline::report::SOURCE,
+    &crate::collections::SOURCE,
+    &crate::proposals::SOURCE,
 ];
 
 pub fn import_specs() -> impl Iterator<Item = &'static ImportSpec> {

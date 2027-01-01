@@ -20,6 +20,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/0006_timeline.sql"),
     include_str!("schema/0007_checkup_reports.sql"),
     include_str!("schema/0008_report_details.sql"),
+    include_str!("schema/0009_file_text.sql"),
+    include_str!("schema/0010_collections.sql"),
+    include_str!("schema/0011_proposals.sql"),
 ];
 
 /// Opens the index and brings it up to date: migrations, metric codes, and

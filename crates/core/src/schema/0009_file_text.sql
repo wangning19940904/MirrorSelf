@@ -1,0 +1,2 @@
+-- MirrorSelf index, schema v9: text read from images and scans reaches items and search.
+-- Reserved by docs/extension-plan.md; its workstream fills it in.

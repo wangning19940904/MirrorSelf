@@ -141,6 +141,22 @@ pub fn read_dir(dir: &Path) -> Result<Vec<Pack>> {
     paths.iter().map(|p| Pack::read(p)).collect()
 }
 
+/// Checks the text of a pack that is not in `dir` yet, as it would load there
+/// as `<pack name>.toml` (`info.file` of the result): on its own, and against
+/// the built-ins and the other packs. A file of that name counts as replaced.
+/// Writes nothing.
+pub fn check_candidate(dir: &Path, text: &str) -> Result<PackInfo> {
+    let mut candidate = Pack::parse("(proposed)", text.as_bytes())?;
+    candidate.info.file = format!("{}.toml", candidate.info.name);
+    let info = candidate.info.clone();
+    let target = dir.join(&info.file);
+    let mut packs = read_dir(dir)?;
+    packs.retain(|p| Path::new(&p.info.file) != target);
+    packs.push(candidate);
+    super::Dictionary::with_packs(packs)?;
+    Ok(info)
+}
+
 fn is_slug(s: &str, max: usize) -> bool {
     let mut chars = s.chars();
     chars.next().is_some_and(|c| c.is_ascii_lowercase() || c.is_ascii_digit())
@@ -392,6 +408,25 @@ mod tests {
         assert_eq!(d.resolve("14675-3").map(|a| a.code.as_str()), Some("2143-6"));
         assert!(d.by_code("5195-3").unwrap().qualitative);
         assert!(d.by_code("local:clinic-wellness-index").unwrap().unitless());
+    }
+
+    #[test]
+    fn a_candidate_is_checked_against_the_packs_it_would_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = dir.path().join("schema");
+        let text = |name: &str, body: &str| format!("name = \"{name}\"\nversion = \"1\"\n[[analyte]]\n{body}\n");
+        let info = check_candidate(&schema, &text("mine", ZORVEX)).unwrap();
+        assert_eq!((info.file.as_str(), info.analytes), ("mine.toml", 1));
+        assert!(!schema.exists(), "nothing is written");
+
+        std::fs::create_dir(&schema).unwrap();
+        std::fs::write(schema.join("mine.toml"), text("mine", ZORVEX)).unwrap();
+        // The same pack again replaces its own file; another one clashes with it.
+        check_candidate(&schema, &text("mine", ZORVEX)).unwrap();
+        let e = check_candidate(&schema, &text("yours", ZORVEX)).unwrap_err().to_string();
+        assert!(e.contains("code local:zorvex is already analyte local:zorvex"), "{e}");
+        let e = check_candidate(&schema, "name = \"x\"\nversion = \"1\"\nrun = \"rm\"\n").unwrap_err().to_string();
+        assert!(e.starts_with("schema pack (proposed): ") && e.contains("unknown field `run`"), "{e}");
     }
 
     #[test]
