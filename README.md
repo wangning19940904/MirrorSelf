@@ -54,8 +54,9 @@ System Architecture v1*, plus the multi-source demo described in
   and conversion factors) without a rebuild; see [Schema packs](#schema-packs).
 - **One query layer, three surfaces.** The CLI (`--json` on every read), REST
   (`/v1`, bearer token, loopback only) and MCP over stdio (12 read-only tools,
-  the `mirrorself://schema` resource and 2 prompts). Every agent and API call
-  is written to the audit log.
+  the `mirrorself://schema` resource and 2 prompts). An agent can use the same
+  12 tools through the CLI instead of MCP (`mirrorself agent`). Every agent
+  and API call is written to the audit log.
 
 ## Quick start
 
@@ -119,7 +120,18 @@ To try it without real data, generate a synthetic export (fake, deterministic):
 Back up `~/.mirrorself/vault.key`. Without it the vault and index cannot be
 decrypted. Set `MIRRORSELF_HOME` or pass `--home` to use another directory.
 
-## Connect an agent (local MCP)
+## Connect an agent
+
+An agent connects through MCP or through the command line. Both give it the
+same 12 read-only tools, the same results and the same audit log.
+
+| | MCP | Command line |
+| --- | --- | --- |
+| Works with | Any MCP client, including chat apps without a shell | Any agent that can run commands |
+| Setup | Register a server | Save a guide where the agent looks for instructions |
+| What the agent can reach | Only the 12 tools | Whatever its shell can: see [Limits](#limits-of-the-command-line) |
+
+### MCP
 
 Claude Code:
 
@@ -136,6 +148,55 @@ Claude Desktop (`claude_desktop_config.json`):
 Then ask: *"How did my resting heart rate change over the last 90 days?"* The
 answer comes from `get_metric_series`, which returns the record ids behind
 each day.
+
+### Command line
+
+`mirrorself agent guide` prints what an MCP client learns when it connects:
+what MirrorSelf holds, the tools, and how to call them. Save it where your
+agent looks for instructions.
+
+Claude Code, as a skill it loads when a question needs it:
+
+```bash
+mkdir -p ~/.claude/skills/mirrorself && /absolute/path/to/mirrorself agent guide --skill > ~/.claude/skills/mirrorself/SKILL.md
+```
+
+Codex, or any agent that reads an `AGENTS.md`:
+
+```bash
+/absolute/path/to/mirrorself agent guide >> ~/.codex/AGENTS.md
+```
+
+The guide holds the path of the binary that printed it, and the home if you
+chose one with `--home` or `MIRRORSELF_HOME`. Print it again after you move
+either one or upgrade, and replace the old text.
+
+| Command | Purpose |
+| --- | --- |
+| `mirrorself agent guide [--skill]` | Instructions for the agent, as Markdown |
+| `mirrorself agent tools [name]` | The tools and their input schemas, as JSON |
+| `mirrorself agent call <tool> [arguments]` | Run a tool. Arguments are a JSON object, or `-` for stdin |
+| `mirrorself agent schema` | The views `run_sql` can read, and the metric and lab codes |
+
+```bash
+mirrorself agent call get_metric_series --client codex '{"metric": "ms:resting_hr", "from": "90d"}'
+```
+
+The result is JSON on stdout. A failed call prints its reason on stderr and
+exits with 2 (bad arguments), 3 (no home), 4 (not found), 6 (not permitted)
+or 1 (anything else). `--client`, or the `MIRRORSELF_CLIENT` variable, is the
+name that `mirrorself audit` shows; the agent states it itself, so it is a
+label and not proof of who called.
+
+#### Limits of the command line
+
+- It is a convenience, not a boundary. An agent with a shell runs as you: it
+  can also run the other `mirrorself` commands, which are not logged as agent
+  access, and read the files in your home, `vault.key` included. The guide
+  tells it to use only `agent` commands, but nothing enforces that. To confine
+  an agent to the 12 tools, connect it through MCP and give it no shell.
+- The agent needs write access to the MirrorSelf home, because every call is
+  logged. In a sandbox that forbids it, calls fail and return nothing.
 
 ## REST API
 

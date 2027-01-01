@@ -785,6 +785,7 @@ dependencies = [
  "mirrorself-core",
  "mirrorself-server",
  "serde_json",
+ "tempfile",
  "tokio",
 ]
 

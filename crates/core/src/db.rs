@@ -3,7 +3,7 @@
 use std::path::Path;
 
 use anyhow::{Context, Result};
-use rusqlite::Connection;
+use rusqlite::{Connection, ErrorCode};
 
 use crate::codes;
 use crate::labs::Dictionary;
@@ -27,8 +27,17 @@ const MIGRATIONS: &[&str] = &[
 pub fn open(path: &Path, keys: &SubKeys, labs: &Dictionary) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     pragma(&conn, &format!("PRAGMA key = \"x'{}'\"", keys.index_key_hex()))?;
-    conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
-        .context("cannot read the index: wrong vault key, or not a MirrorSelf index")?;
+    if let Err(e) = conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0)) {
+        // The first read also creates the WAL files, so a home that cannot
+        // be written (an agent's sandbox) fails here with the right key.
+        let what = match e.sqlite_error_code() {
+            Some(ErrorCode::CannotOpen | ErrorCode::ReadOnly | ErrorCode::PermissionDenied) => {
+                "cannot open the index: MirrorSelf needs write access to its home directory"
+            }
+            _ => "cannot read the index: wrong vault key, or not a MirrorSelf index",
+        };
+        return Err(anyhow::Error::from(e).context(what));
+    }
     pragma(&conn, "PRAGMA journal_mode = WAL")?;
     pragma(&conn, "PRAGMA foreign_keys = ON")?;
     pragma(&conn, "PRAGMA synchronous = NORMAL")?;

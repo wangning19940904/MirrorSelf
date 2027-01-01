@@ -4,6 +4,7 @@
 //! usage or input, 3 not initialized, 4 not found, 5 conflict (e.g. port in
 //! use), 6 denied.
 
+mod cmd_agent;
 mod cmd_items;
 mod cmd_sync;
 mod render;
@@ -163,6 +164,9 @@ enum Command {
     /// Scheduled sync from MCP servers and command-line tools
     #[command(subcommand)]
     Sync(cmd_sync::SyncCmd),
+    /// For agents that run commands: the same read tools as MCP
+    #[command(subcommand)]
+    Agent(cmd_agent::AgentCmd),
     /// MCP server
     #[command(subcommand)]
     Mcp(McpCmd),
@@ -312,6 +316,7 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let chosen_home = cli.home.clone();
     let home = Home::resolve(cli.home)?;
     let json_out = cli.json;
     let out = |v: Value, human: fn(&Value) -> String| {
@@ -388,6 +393,7 @@ fn run(cli: Cli) -> Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
             runtime.block_on(mirrorself_server::rest::serve(app, addr))?;
         }
+        Command::Agent(cmd) => cmd_agent::run(home, chosen_home.as_deref(), cmd)?,
         command => {
             let app = App::open(home)?;
             run_with_app(&app, command, &out)?;
@@ -542,7 +548,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
             }
             mirrorself_server::mcp::serve_stdio(app)?;
         }
-        Command::Init { .. } | Command::Dev(_) | Command::Serve { .. } => {
+        Command::Init { .. } | Command::Dev(_) | Command::Serve { .. } | Command::Agent(_) => {
             unreachable!("handled in run()")
         }
     }

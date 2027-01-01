@@ -103,7 +103,10 @@ development package.
 - User decisions are ops (`ops.rs`): stored in the vault and `ops_log`,
   replayed by the `ops.replay` stage. Never write review state anywhere else.
 - All reads by agents and API clients go through `mirrorself_server::tools::call`,
-  which writes the audit log.
+  which writes the audit log. MCP, REST and `mirrorself agent call` are thin
+  wrappers over it: add a tool to `tools::TOOLS` and MCP and the CLI both have
+  it. What agents are told up front is `tools::INSTRUCTIONS`, shared by the MCP
+  handshake and `mirrorself agent guide`.
 - A new source is a module plus one entry in `mirrorself_core::sources::SOURCES`:
   an `ImportSpec` (how its files are recognised), `RawProcessor`s (per raw
   object, selected by raw kind) and optional whole-index `GlobalStage`s. The
