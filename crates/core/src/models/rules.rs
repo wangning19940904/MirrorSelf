@@ -1478,15 +1478,19 @@ mod tests {
             ],
             "text_layer",
         );
-        let rows = |dict: &Dictionary| -> Vec<(Option<String>, Option<f64>, Option<String>, Option<f64>)> {
-            extract(&d, None, dict).results.into_iter().map(|r| (r.loinc, r.value, r.unit, r.ref_high)).collect()
+        // Code, value, unit and the range's upper bound of each row read.
+        let rows = |dict: &Dictionary| -> Vec<String> {
+            let x = extract(&d, None, dict);
+            x.results.iter().map(|r| format!("{:?} {:?} {:?} {:?}", r.loinc, r.value, r.unit, r.ref_high)).collect()
         };
-        let code = || Some("local:zorvex".to_string());
-        assert_eq!(rows(&with_pack), [(code(), Some(41.5), Some("zu/L".into()), Some(60.0)), (code(), Some(43.5), Some("zu/L".into()), Some(70.0))]);
+        assert_eq!(
+            rows(&with_pack),
+            [r#"Some("local:zorvex") Some(41.5) Some("zu/L") Some(60.0)"#, r#"Some("local:zorvex") Some(43.5) Some("zu/L") Some(70.0)"#]
+        );
         // Without the pack the name is unknown and `zu/L` is just a word:
         // the table row is kept without a unit, for review; the row whose
         // unit is glued to its value has no readable value and is not kept.
-        assert_eq!(rows(Dictionary::builtin()), [(None, Some(41.5), None, Some(60.0))]);
+        assert_eq!(rows(Dictionary::builtin()), ["None Some(41.5) None Some(60.0)"]);
     }
 
     #[test]
