@@ -3,7 +3,7 @@
 //! surface returns the same thing.
 
 use std::collections::BTreeMap;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::Result;
@@ -1039,6 +1039,7 @@ impl<'c> QueryService<'c> {
             return Err(invalid("only one statement is allowed"));
         }
         let conn = self.conn;
+        names_only_views(conn, sql)?;
         conn.authorizer(Some(views_only));
         let deadline = Instant::now() + SQL_TIMEOUT;
         conn.progress_handler(10_000, Some(move || Instant::now() > deadline));
@@ -1269,19 +1270,100 @@ fn bucketize(days: &[Day], weekly: bool) -> Vec<Value> {
         .collect()
 }
 
-/// Authorizer for `run_sql`: SELECT only, reading only `v_*` views (and the
-/// tables those views read), no PRAGMA, ATTACH, writes or risky functions.
+/// Refuses `sql` unless every table it names is a `v_*` view, `json_each` or
+/// `json_tree`.
+///
+/// The authorizer on the index cannot decide this alone. SQLite reports a
+/// read that takes no column (`SELECT count(*) FROM v_entities`) against the
+/// table behind the view and without the view's name, just as it reports
+/// `SELECT count(*) FROM entities`. And the name it does give as the reading
+/// view may be one the query chose: `WITH v_x AS (SELECT * FROM audit_log)`.
+/// So SQLite first resolves the query's names in an empty stand-in database
+/// that has the views' names and columns and no other table.
+fn names_only_views(conn: &Connection, sql: &str) -> Result<()> {
+    let standin = Connection::open_in_memory()?;
+    let mut columns = conn.prepare(
+        "SELECT v.name, group_concat('\"' || replace(c.name, '\"', '\"\"') || '\"')
+         FROM sqlite_schema v, pragma_table_info(v.name) c
+         WHERE v.type = 'view' AND substr(v.name, 1, 2) = 'v_' GROUP BY v.name",
+    )?;
+    let mut views = columns.query([])?;
+    while let Some(view) = views.next()? {
+        let (name, columns): (String, String) = (view.get(0)?, view.get(1)?);
+        standin.execute_batch(&format!("CREATE TABLE \"{name}\" ({columns})"))?;
+    }
+
+    // Tables read without a column that are not views: a CTE of the query's
+    // own, or one of SQLite's built-in tables. Told apart below, because an
+    // authorizer may not use its connection.
+    let unclear = Arc::new(Mutex::new(Vec::<String>::new()));
+    let seen = unclear.clone();
+    standin.authorizer(Some(move |ctx: AuthContext<'_>| match ctx.action {
+        AuthAction::Read { table_name, .. } if is_view_or_json(table_name) => Authorization::Allow,
+        AuthAction::Read { table_name, column_name: "" } => {
+            seen.lock().expect("no panic while held").push(table_name.to_string());
+            Authorization::Allow
+        }
+        AuthAction::Read { .. } => Authorization::Deny,
+        _ => select_only(&ctx),
+    }));
+    let prepared = standin.prepare(sql).map(drop);
+    standin.authorizer(None::<fn(AuthContext<'_>) -> Authorization>);
+
+    if let Err(e) = prepared {
+        // Every table of the index is missing from the stand-in. Say that it
+        // is off limits; only a name the index lacks too is a mistake.
+        let message = match &e {
+            rusqlite::Error::SqliteFailure(_, Some(m)) => m.as_str(),
+            rusqlite::Error::SqlInputError { msg, .. } => msg.as_str(),
+            _ => "",
+        };
+        if let Some(name) = message.strip_prefix("no such table: ") {
+            let name = name.rsplit('.').next().unwrap_or(name);
+            let exists = conn
+                .query_row("SELECT 1 FROM sqlite_schema WHERE name = ?1 COLLATE NOCASE", [name], |_| Ok(()))
+                .optional()?;
+            if exists.is_some() {
+                return Err(views_only_error());
+            }
+        }
+        return Err(sql_error(e));
+    }
+    let unclear = unclear.lock().expect("no panic while held");
+    for name in unclear.iter() {
+        // Outside the query its CTEs do not exist; a built-in table does.
+        if standin.prepare(&format!("SELECT 1 FROM \"{}\"", name.replace('"', "\"\""))).is_ok() {
+            return Err(views_only_error());
+        }
+    }
+    Ok(())
+}
+
+fn is_view_or_json(table: &str) -> bool {
+    table.starts_with("v_") || matches!(table, "json_each" | "json_tree")
+}
+
+/// Authorizer for `run_sql` on the index, after [`names_only_views`]: SELECT
+/// only, reading only `v_*` views and the tables those views read.
 fn views_only(ctx: AuthContext<'_>) -> Authorization {
     match ctx.action {
-        AuthAction::Select | AuthAction::Recursive => Authorization::Allow,
-        AuthAction::Read { table_name, .. } => {
+        AuthAction::Read { table_name, column_name } => {
             let via_view = ctx.accessor.is_some_and(|a| a.starts_with("v_"));
-            if via_view || table_name.starts_with("v_") || matches!(table_name, "json_each" | "json_tree") {
+            // No column: `count(*)` over a view, reported as its base table.
+            if via_view || column_name.is_empty() || is_view_or_json(table_name) {
                 Authorization::Allow
             } else {
                 Authorization::Deny
             }
         }
+        _ => select_only(&ctx),
+    }
+}
+
+/// Everything but reads: no PRAGMA, ATTACH, writes or risky functions.
+fn select_only(ctx: &AuthContext<'_>) -> Authorization {
+    match ctx.action {
+        AuthAction::Select | AuthAction::Recursive => Authorization::Allow,
         AuthAction::Function { function_name } => {
             let blocked = ["load_extension", "fts3_tokenizer", "sqlcipher_export", "readfile", "writefile", "edit"];
             if blocked.iter().any(|f| f.eq_ignore_ascii_case(function_name)) {
@@ -1309,12 +1391,14 @@ fn has_statement_separator(sql: &str) -> bool {
     false
 }
 
+fn views_only_error() -> anyhow::Error {
+    denied("only SELECT over the v_* views is allowed (see the mirrorself://schema resource)")
+}
+
 fn sql_error(e: rusqlite::Error) -> anyhow::Error {
     match &e {
         rusqlite::Error::MultipleStatement => invalid("only one statement is allowed"),
-        rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::AuthorizationForStatementDenied => denied(
-            "only SELECT over the v_* views is allowed (see the mirrorself://schema resource)",
-        ),
+        rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::AuthorizationForStatementDenied => views_only_error(),
         rusqlite::Error::SqliteFailure(f, _) if f.code == ErrorCode::OperationInterrupted => {
             invalid(format!("query exceeded the {} s time limit", SQL_TIMEOUT.as_secs()))
         }
