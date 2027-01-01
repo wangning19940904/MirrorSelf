@@ -14,7 +14,7 @@ use mirrorself_core::error::user_error;
 use mirrorself_core::eval;
 use mirrorself_core::models::recorded::Recorded;
 use mirrorself_core::models::{apple, DocumentInput, ModelProvider, OcrDocument, OcrLine, OcrPage};
-use mirrorself_core::pipeline::report::{document_id, recognition, MAX_CANDIDATE_PAGES};
+use mirrorself_core::pipeline::report::{document_id, recognition, EXTRACT, MAX_CANDIDATE_PAGES};
 use mirrorself_core::ops::Edit;
 use mirrorself_core::query::{LabQuery, ReviewQuery, SearchQuery, UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
 use mirrorself_core::synth_report::ReportSpec;
@@ -879,7 +879,7 @@ fn without_a_schema_pack_unknown_analytes_wait_unmapped() {
     assert_eq!(rows_of(&app, &doc), [unmapped("local:江畔酶jpe"), unmapped("local:远山抗体ysk"), unmapped("local:青松因子qsf")]);
     assert!(labs(&app).is_empty(), "nothing reaches v_labs");
     let raw: String = app.conn().query_row("SELECT raw_id FROM documents WHERE id = ?1", [&doc], |r| r.get(0)).unwrap();
-    assert_eq!(extract_version(&app, &raw), "1.1.0", "no packs, nothing added to the version");
+    assert_eq!(extract_version(&app, &raw), EXTRACT.version, "no packs, nothing added to the version");
 
     // The same bytes as an upload: nothing in them says "report" to this home.
     let (_other, app) = new_app();
@@ -1061,7 +1061,7 @@ fn editing_a_schema_pack_re_extracts_and_rebuilds_identically() {
     let report = app.process(false).unwrap();
     assert!(report.errors().next().is_none());
     let ran: Vec<(&str, &str)> = report.runs.iter().filter(|r| r.raw_id.is_some()).map(|r| (r.processor.as_str(), r.version.as_str())).collect();
-    let version = format!("1.1.0+{signature}");
+    let version = format!("{}+{signature}", EXTRACT.version);
     assert_eq!(ran, [("report.extract", version.as_str()), ("report.extract", version.as_str())], "both reports, extraction only");
     assert_eq!(ocr_runs(&app), ocr_before, "the stored OCR was read again, not redone");
     assert_eq!(extract_version(&app, &raw), version);
@@ -1131,7 +1131,7 @@ fn editing_a_schema_pack_re_extracts_and_rebuilds_identically() {
     std::fs::remove_file(home.schema_dir().join("invented.toml")).unwrap();
     let app = App::open(home).unwrap();
     let report = app.process(false).unwrap();
-    assert_eq!(report.runs.iter().filter(|r| r.raw_id.is_some()).map(|r| r.version.as_str()).collect::<Vec<_>>(), ["1.1.0", "1.1.0"]);
+    assert_eq!(report.runs.iter().filter(|r| r.raw_id.is_some()).map(|r| r.version.as_str()).collect::<Vec<_>>(), [EXTRACT.version, EXTRACT.version]);
     assert_eq!(snapshot(&app), without_pack);
     assert_eq!(count(&app, "SELECT count(*) FROM codes WHERE code LIKE 'local:%'"), 0, "the pack's codes left with it");
 }
