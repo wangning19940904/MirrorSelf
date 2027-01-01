@@ -330,9 +330,12 @@ What a pack can and cannot do:
   with a wrong check digit and a factor that is not a positive number. A
   pack with an error stops every command with a message that names the file
   and the entry, rather than running with half a dictionary.
-- It can name units the engine does not know (`ug/dL`, `kU/L`). This
-  matters more than it looks: a row printed in a unit nobody named is not
-  read as a lab row at all, so it never reaches the review queue.
+- It can name units the engine does not know (`ug/dL`, `kU/L`). A unit
+  nobody has named is read as a word, not a unit. In a printed table the
+  row then waits for review without its unit. In a clinic app's screenshot,
+  where the unit is glued to the number (`62.5kU/L`), the row has no
+  readable value and is not kept at all, so it never reaches the review
+  queue: naming the unit is what makes that row readable.
 - Flags and reference ranges still come only from the report. A pack has
   nowhere to put a range or a judgment.
 - Display names from a pack appear in results and in the

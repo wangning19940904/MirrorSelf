@@ -864,9 +864,10 @@ fn extract_version(app: &App, raw_id: &str) -> String {
 }
 
 /// Without its schema pack, a report of analytes no built-in covers is read
-/// as far as the engine can: the rows wait for review, unmapped, and one in
-/// a unit the engine has never seen is not a row at all. Uploaded, the
-/// screenshot is just an image.
+/// as far as the engine can: the rows wait for review, unmapped, and the
+/// one whose value is glued to a unit the engine has never seen (`62.5kU/L`)
+/// has no readable value and is not a row at all. Uploaded, the screenshot
+/// is just an image.
 #[test]
 fn without_a_schema_pack_unknown_analytes_wait_unmapped() {
     let (_dir, app) = new_app();

@@ -1463,6 +1463,32 @@ mod tests {
         assert_eq!(x.results[4].value_text.as_deref(), Some("neg"));
     }
 
+    /// A schema pack's names and units are read like the built-in ones, in
+    /// a printed table and glued to the number as apps print them.
+    #[test]
+    fn reads_a_pack_analyte_and_a_unit_the_pack_adds() {
+        let pack = "name = \"t\"\nversion = \"1\"\n[[analyte]]\ncode = \"local:zorvex\"\ndisplay = \"Zorvex\"\naliases = [\"佐维因子\", \"ZVX\"]\nunit = \"zu/L\"\n";
+        let with_pack = Dictionary::with_packs(vec![labs::Pack::parse("t.toml", pack.as_bytes()).unwrap()]).unwrap();
+        let d = doc(
+            vec![
+                line(40.0, &[("报告日期：2026-05-14", 50.0)]),
+                line(80.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 330.0), ("参考范围", 460.0)]),
+                line(100.0, &[("佐维因子(ZVX)", 50.0), ("41.5", 250.0), ("zu/L", 330.0), ("10.0-60.0", 460.0)]),
+                line(120.0, &[("佐维因子", 50.0), ("ZVX", 130.0), ("5.0-70.0", 250.0), ("43.5zu/L", 400.0)]),
+            ],
+            "text_layer",
+        );
+        let rows = |dict: &Dictionary| -> Vec<(Option<String>, Option<f64>, Option<String>, Option<f64>)> {
+            extract(&d, None, dict).results.into_iter().map(|r| (r.loinc, r.value, r.unit, r.ref_high)).collect()
+        };
+        let code = || Some("local:zorvex".to_string());
+        assert_eq!(rows(&with_pack), [(code(), Some(41.5), Some("zu/L".into()), Some(60.0)), (code(), Some(43.5), Some("zu/L".into()), Some(70.0))]);
+        // Without the pack the name is unknown and `zu/L` is just a word:
+        // the table row is kept without a unit, for review; the row whose
+        // unit is glued to its value has no readable value and is not kept.
+        assert_eq!(rows(Dictionary::builtin()), [(None, Some(41.5), None, Some(60.0))]);
+    }
+
     #[test]
     fn an_imaging_viewer_is_not_a_lab_report() {
         let d = page(
