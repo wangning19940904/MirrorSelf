@@ -1,8 +1,8 @@
 // Renders synthetic checkup-report specs (fixtures/reports/**/*.json) into the
 // files the tests import: a PDF with a text layer, a scanned (image-only) PDF,
-// phone-style photos of each page, and phone screenshots (a clinic app's
-// result page per spec page, or an imaging viewer). Fake data only; see
-// regenerate.sh.
+// phone-style photos of each page, phone screenshots (a clinic app's result
+// page per spec page, or an imaging viewer), and a long screenshot (every
+// page stitched into one tall image). Fake data only; see regenerate.sh.
 //
 //   swiftc -O tools/report-fixtures/render.swift -o /tmp/render-reports
 //   /tmp/render-reports fixtures/reports/acceptance/zh-checkup-2024.json ...
@@ -24,7 +24,28 @@ struct Row: Decodable {
     let range: String?
 }
 struct Section: Decodable { let title: String; let rows: [Row] }
-struct PageSpec: Decodable { let sections: [Section]; let notes: [String]? }
+/// A table that sets this visit's results beside the last visit's. Its rows
+/// repeat what the sections show, so they carry no ground truth.
+struct CompareRow: Decodable {
+    let category: String?
+    let name: String
+    let previous: String
+    let previousRange: String
+    let value: String
+    let range: String
+    let unit: String
+    let trend: String?
+}
+struct Compare: Decodable {
+    let title: String
+    /// `上次（2024-03-05）` and `本次（2025-03-11）`.
+    let previous: String
+    let current: String
+    /// Category, item, unit, trend, result, reference.
+    let labels: [String]
+    let rows: [CompareRow]
+}
+struct PageSpec: Decodable { let sections: [Section]; let notes: [String]?; let compare: Compare? }
 struct Photo: Decodable { let angle: Double; let blur: Double; let noise: Double; let perspective: Double? }
 /// The overlay of an imaging viewer: text in each corner of the image.
 struct Viewer: Decodable {
@@ -128,12 +149,64 @@ func drawPage(_ ctx: CGContext, _ spec: Spec, _ index: Int) {
         }
         y += 10
     }
+    if let c = page.compare {
+        drawCompare(ctx, spec, c, top: &y)
+    }
     for note in page.notes ?? [] {
         draw(ctx, note, x: 50, top: y, font: font(spec, size: 8.5))
         y += 13
     }
     let footer = zh ? "第 \(index + 1) 页 / 共 \(spec.pages.count) 页" : "Page \(index + 1) of \(spec.pages.count)"
     draw(ctx, footer, x: pageW / 2, top: pageH - 40, font: font(spec, size: 8.5), center: true)
+}
+
+/// The comparison table: one pair of result and reference columns per visit,
+/// and a category column whose text wraps two characters a line beside the
+/// rows it covers (between them, or level with one).
+func drawCompare(_ ctx: CGContext, _ spec: Spec, _ c: Compare, top y: inout CGFloat) {
+    let plain = font(spec, size: 8.5), bold = font(spec, size: 8.5, bold: true)
+    draw(ctx, c.title, x: pageW / 2, top: y, font: font(spec, size: 11, bold: true), center: true)
+    y += 26
+    draw(ctx, c.previous, x: 265, top: y, font: bold, center: true)
+    draw(ctx, c.current, x: 390, top: y, font: bold, center: true)
+    y += 13
+    for (label, x) in zip(c.labels.prefix(4), [54, 133, 471, 520] as [CGFloat]) {
+        draw(ctx, label, x: x, top: y, font: bold)
+    }
+    y += 13
+    for x in [223, 346] as [CGFloat] {
+        draw(ctx, c.labels[4], x: x, top: y, font: bold)
+        draw(ctx, c.labels[5], x: x + 53, top: y, font: bold)
+    }
+    y += 24
+    let step: CGFloat = 22
+    var i = 0
+    while i < c.rows.count {
+        var j = i
+        while j < c.rows.count && c.rows[j].category == c.rows[i].category { j += 1 }
+        let first = y
+        for row in c.rows[i..<j] {
+            let cells: [(String, CGFloat)] = [
+                (row.name, 86), (row.previous, 222), (row.previousRange, 276), (row.value, 346), (row.range, 401), (row.unit, 466),
+                (row.trend ?? "", 524),
+            ]
+            for (text, x) in cells where !text.isEmpty {
+                draw(ctx, text, x: x, top: y, font: plain)
+            }
+            y += step
+        }
+        if let category = c.rows[i].category {
+            let chars = Array(category)
+            let pieces = stride(from: 0, to: chars.count, by: 2).map { String(chars[$0..<min($0 + 2, chars.count)]) }
+            var pieceTop = (first + y - step) / 2 - CGFloat(pieces.count - 1) * 7
+            for piece in pieces {
+                draw(ctx, piece, x: 52, top: pieceTop, font: plain)
+                pieceTop += 14
+            }
+        }
+        i = j
+    }
+    y += 10
 }
 
 func bitmap(_ spec: Spec, _ index: Int, scale: CGFloat) -> CGImage {
@@ -410,6 +483,19 @@ for path in CommandLine.arguments.dropFirst() {
             for i in 0..<n where spec.viewer == nil {
                 writeJPEG(dir.appendingPathComponent("\(spec.id).screenshot-p\(i + 1).jpg"), drawAppPage(spec, i), quality: 0.85)
             }
+        case "long":
+            // What a phone's scrolling screenshot of the report gives: every
+            // page in one image, about as wide as a phone screen.
+            let pages = (0..<n).map { bitmap(spec, $0, scale: 1.8) }
+            let w = pages[0].width, h = pages.reduce(0) { $0 + $1.height }
+            let ctx = CGContext(data: nil, width: w, height: h, bitsPerComponent: 8, bytesPerRow: 0,
+                                space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue)!
+            var top = 0
+            for page in pages {
+                ctx.draw(page, in: CGRect(x: 0, y: h - top - page.height, width: w, height: page.height))
+                top += page.height
+            }
+            writeJPEG(dir.appendingPathComponent("\(spec.id).long.jpg"), ctx.makeImage()!, quality: 0.8)
         default:
             FileHandle.standardError.write("unknown output \(output)\n".data(using: .utf8)!)
         }

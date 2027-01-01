@@ -589,6 +589,12 @@ pub fn parse_range(s: &str) -> Option<RefRange> {
     if is_qualitative_text(&t) {
         return Some(RefRange { low: None, high: None, text });
     }
+    // `3.5--9.5`: some reports print the dash of a range twice.
+    if let Some((lo, hi)) = t.split_once("--") {
+        if lo.ends_with(|c: char| c.is_ascii_digit()) && hi.starts_with(|c: char| c.is_ascii_digit() || c == '.') {
+            t = format!("{lo}-{hi}");
+        }
+    }
     for (prefix, upper) in [("<=", true), ("≤", true), ("≦", true), ("<", true), (">=", false), ("≥", false), ("≧", false), (">", false)] {
         if let Some(rest) = t.strip_prefix(prefix) {
             let v = parse_number(rest)?;

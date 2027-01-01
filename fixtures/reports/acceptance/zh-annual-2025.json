@@ -1,0 +1,481 @@
+{
+  "id": "zh-annual-2025",
+  "language": "zh",
+  "provider": "云杉健康体检中心（示例）",
+  "title": "健康体检报告",
+  "header": [
+    "姓名：测试用户",
+    "性别：女",
+    "年龄：36岁",
+    "体检编号：T20250311",
+    "体检日期：2025年03月11日",
+    "报告日期：2025年03月13日"
+  ],
+  "columns": [
+    {
+      "key": "name",
+      "label": "项目",
+      "x": 50.0
+    },
+    {
+      "key": "value",
+      "label": "结果",
+      "x": 250.0
+    },
+    {
+      "key": "flag",
+      "label": "提示",
+      "x": 315.0
+    },
+    {
+      "key": "unit",
+      "label": "单位",
+      "x": 360.0
+    },
+    {
+      "key": "range",
+      "label": "参考范围",
+      "x": 460.0
+    }
+  ],
+  "pages": [
+    {
+      "sections": [
+        {
+          "title": "血常规",
+          "rows": [
+            {
+              "name": "白细胞计数(WBC)",
+              "value": "6.08",
+              "unit": "×10⁹/L",
+              "range": "3.5-9.5",
+              "truth": {
+                "loinc": "6690-2",
+                "value": 6.08,
+                "value_text": null,
+                "unit": "10*9/L",
+                "ref_low": 3.5,
+                "ref_high": 9.5,
+                "flag": null
+              }
+            },
+            {
+              "name": "红细胞计数(RBC)",
+              "value": "4.52",
+              "unit": "×10¹²/L",
+              "range": "3.8-5.1",
+              "truth": {
+                "loinc": "789-8",
+                "value": 4.52,
+                "value_text": null,
+                "unit": "10*12/L",
+                "ref_low": 3.8,
+                "ref_high": 5.1,
+                "flag": null
+              }
+            },
+            {
+              "name": "血红蛋白(HGB)",
+              "value": "134",
+              "unit": "g/L",
+              "range": "115-150",
+              "truth": {
+                "loinc": "718-7",
+                "value": 134.0,
+                "value_text": null,
+                "unit": "g/L",
+                "ref_low": 115.0,
+                "ref_high": 150.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "红细胞压积(HCT)",
+              "value": "40.8",
+              "unit": "%",
+              "range": "35-45",
+              "truth": {
+                "loinc": "4544-3",
+                "value": 40.8,
+                "value_text": null,
+                "unit": "%",
+                "ref_low": 35.0,
+                "ref_high": 45.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "血小板计数(PLT)",
+              "value": "236",
+              "unit": "×10⁹/L",
+              "range": "125-350",
+              "truth": {
+                "loinc": "777-3",
+                "value": 236.0,
+                "value_text": null,
+                "unit": "10*9/L",
+                "ref_low": 125.0,
+                "ref_high": 350.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "中性粒细胞百分比(NEUT%)",
+              "value": "58.4",
+              "unit": "%",
+              "range": "40-75",
+              "truth": {
+                "loinc": "770-8",
+                "value": 58.4,
+                "value_text": null,
+                "unit": "%",
+                "ref_low": 40.0,
+                "ref_high": 75.0,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": []
+    },
+    {
+      "sections": [],
+      "notes": [],
+      "compare": {
+        "title": "历史指标对比",
+        "previous": "上次（2024-03-05）",
+        "current": "本次（2025-03-11）",
+        "labels": [
+          "类别",
+          "项目",
+          "单位",
+          "趋势",
+          "结果",
+          "参考区间"
+        ],
+        "rows": [
+          {
+            "category": "血常规",
+            "name": "白细胞计数",
+            "previous": "5.63",
+            "previousRange": "3.5--9.5",
+            "value": "6.08",
+            "range": "3.5--9.5",
+            "unit": "10^9/L",
+            "trend": "↑"
+          },
+          {
+            "category": "血常规",
+            "name": "红细胞计数",
+            "previous": "4.46",
+            "previousRange": "3.8--5.1",
+            "value": "4.52",
+            "range": "3.8--5.1",
+            "unit": "10^12/L"
+          },
+          {
+            "category": "血常规",
+            "name": "血红蛋白",
+            "previous": "131.00",
+            "previousRange": "115-150",
+            "value": "134.00",
+            "range": "115-150",
+            "unit": "g/L"
+          },
+          {
+            "category": "生化检测",
+            "name": "空腹血糖",
+            "previous": "5.02",
+            "previousRange": "3.9--6.1",
+            "value": "4.87",
+            "range": "3.9--6.1",
+            "unit": "mmol/L",
+            "trend": "↓"
+          },
+          {
+            "category": "生化检测",
+            "name": "尿素",
+            "previous": "4.81",
+            "previousRange": "2.6--7.5",
+            "value": "4.26",
+            "range": "2.6--7.5",
+            "unit": "mmol/L"
+          },
+          {
+            "name": "肌酸激酶",
+            "previous": "—",
+            "previousRange": "—",
+            "value": "141",
+            "range": "40--200",
+            "unit": "U/L"
+          },
+          {
+            "name": "同型半胱氨酸",
+            "previous": "9.8",
+            "previousRange": "0--15",
+            "value": "—",
+            "range": "—",
+            "unit": "μmol/L"
+          }
+        ]
+      }
+    },
+    {
+      "sections": [
+        {
+          "title": "血脂",
+          "rows": [
+            {
+              "name": "总胆固醇(TC)",
+              "value": "5.47",
+              "flag": "↑",
+              "unit": "mmol/L",
+              "range": "<5.20",
+              "truth": {
+                "loinc": "2093-3",
+                "value": 5.47,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": null,
+                "ref_high": 5.2,
+                "flag": "↑"
+              }
+            },
+            {
+              "name": "甘油三酯(TG)",
+              "value": "1.12",
+              "unit": "mmol/L",
+              "range": "<1.70",
+              "truth": {
+                "loinc": "2571-8",
+                "value": 1.12,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": null,
+                "ref_high": 1.7,
+                "flag": null
+              }
+            },
+            {
+              "name": "高密度脂蛋白胆固醇(HDL-C)",
+              "value": "1.48",
+              "unit": "mmol/L",
+              "range": ">1.04",
+              "truth": {
+                "loinc": "2085-9",
+                "value": 1.48,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 1.04,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "低密度脂蛋白胆固醇(LDL-C)",
+              "value": "3.05",
+              "unit": "mmol/L",
+              "range": "0-3.40",
+              "truth": {
+                "loinc": "13457-7",
+                "value": 3.05,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 0.0,
+                "ref_high": 3.4,
+                "flag": null
+              }
+            }
+          ]
+        },
+        {
+          "title": "生化检查",
+          "rows": [
+            {
+              "name": "空腹血糖(GLU)",
+              "value": "4.87",
+              "unit": "mmol/L",
+              "range": "3.9-6.1",
+              "truth": {
+                "loinc": "1558-6",
+                "value": 4.87,
+                "value_text": null,
+                "unit": "mmol/L",
+                "ref_low": 3.9,
+                "ref_high": 6.1,
+                "flag": null
+              }
+            },
+            {
+              "name": "糖化血红蛋白(HbA1c)",
+              "value": "5.2",
+              "unit": "%",
+              "range": "4.0-6.0",
+              "truth": {
+                "loinc": "4548-4",
+                "value": 5.2,
+                "value_text": null,
+                "unit": "%",
+                "ref_low": 4.0,
+                "ref_high": 6.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "丙氨酸氨基转移酶(ALT)",
+              "value": "23",
+              "unit": "U/L",
+              "range": "7-40",
+              "truth": {
+                "loinc": "1742-6",
+                "value": 23.0,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 7.0,
+                "ref_high": 40.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "天门冬氨酸氨基转移酶(AST)",
+              "value": "21",
+              "unit": "U/L",
+              "range": "13-35",
+              "truth": {
+                "loinc": "1920-8",
+                "value": 21.0,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 13.0,
+                "ref_high": 35.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "γ-谷氨酰转移酶(GGT)",
+              "value": "22",
+              "unit": "U/L",
+              "range": "7-45",
+              "truth": {
+                "loinc": "2324-2",
+                "value": 22.0,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 7.0,
+                "ref_high": 45.0,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": []
+    },
+    {
+      "sections": [
+        {
+          "title": "肾功能",
+          "rows": [
+            {
+              "name": "肌酐(CREA)",
+              "value": "61",
+              "unit": "μmol/L",
+              "range": "41-73",
+              "truth": {
+                "loinc": "2160-0",
+                "value": 61.0,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 41.0,
+                "ref_high": 73.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "尿酸(UA)",
+              "value": "288",
+              "unit": "μmol/L",
+              "range": "155-357",
+              "truth": {
+                "loinc": "3084-1",
+                "value": 288.0,
+                "value_text": null,
+                "unit": "umol/L",
+                "ref_low": 155.0,
+                "ref_high": 357.0,
+                "flag": null
+              }
+            }
+          ]
+        },
+        {
+          "title": "甲状腺功能",
+          "rows": [
+            {
+              "name": "促甲状腺激素(TSH)",
+              "value": "1.86",
+              "unit": "mIU/L",
+              "range": "0.27-4.20",
+              "truth": {
+                "loinc": "3016-3",
+                "value": 1.86,
+                "value_text": null,
+                "unit": "m[IU]/L",
+                "ref_low": 0.27,
+                "ref_high": 4.2,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": []
+    },
+    {
+      "sections": [
+        {
+          "title": "尿常规",
+          "rows": [
+            {
+              "name": "尿蛋白(PRO)",
+              "value": "阴性",
+              "range": "阴性",
+              "truth": {
+                "loinc": "20454-5",
+                "value": null,
+                "value_text": "阴性",
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            },
+            {
+              "name": "葡萄糖(GLU)",
+              "value": "阴性",
+              "range": "阴性",
+              "truth": {
+                "loinc": "25428-4",
+                "value": null,
+                "value_text": "阴性",
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "注：本报告为合成测试数据，仅用于软件测试。"
+      ]
+    }
+  ],
+  "outputs": [
+    "pdf",
+    "long"
+  ],
+  "issued_at": "2025-03-13"
+}

@@ -187,8 +187,8 @@ Dates accept `YYYY-MM-DD`, `today`, or look-backs such as `90d`, `12w`, `6m`, `1
    range, or its analyte has no LOINC mapping. Queued values stay out of
    `v_labs` and agent results until you confirm, edit or reject them.
 
-What people have is rarely the printed report. Three things the extractor
-reads besides a tidy table:
+What people have is rarely the printed report. Besides a tidy table the
+extractor reads:
 
 - **A screenshot of a clinic's app** (one panel per screen). The reference
   range comes before the value, the unit is glued to the number
@@ -206,6 +206,21 @@ reads besides a tidy table:
 - **A screenshot of an imaging viewer.** No lab rows; the document becomes an
   `imaging_study` with the overlay's date, facility and accession number, and
   an event of that type on the timeline.
+- **A long screenshot.** A phone's scrolling capture of a whole report is one
+  image a screen wide and many screens high. Apple Vision returns nothing
+  for an image that tall, so the OCR helper reads anything more than three
+  times as high as it is wide in bands two widths high. Bands overlap by a
+  fifth of the width: a line cut by the edge of one band is whole in the
+  next, and a line both bands read is kept once. The result is one page.
+- **A comparison with an earlier visit.** Some annual reports set this
+  visit's results beside the last one's (`上次（2024-03-05） 本次（2025-03-11）`
+  over two pairs of result and reference columns). Only this visit's columns
+  are read, by where they sit under the header. A row the report's own tables
+  also show is dropped; a value only the comparison shows waits for review
+  (confidence 0.8), because which column is this visit's rests on the header
+  alone. The arrows in such a table say which way a value moved, so they are
+  not flags. Nothing the earlier visit showed is stored: it belongs to that
+  visit's own report.
 
 `documents.doc_type` says which it was (`checkup_report` or `imaging_study`),
 `v_documents.details` holds the rest (kind, capture, panels, rows without a
@@ -236,9 +251,9 @@ in milligrams is not a lab unit), nor does one bare number in a chat.
   `mirrorself process --rebuild` tries again.
 - Reading costs time for every uploaded PDF and image, report or not. With
   Apple Vision on an M-series Mac mini: under a second for a phone
-  screenshot or a small photo, about 0.7 s per scanned page, and about 4 s
-  for a 25-page PDF with a text layer. Full-resolution camera photos were
-  not measured.
+  screenshot or a small photo, about 0.7 s per scanned page, about 4 s
+  for a 25-page PDF with a text layer, and about a second per band of a
+  long screenshot. Full-resolution camera photos were not measured.
 
 Why this provider: on this Mac only Apple's command-line tools are installed
 (no Ollama, PaddleOCR or Tesseract), and the on-device Foundation Models LLM

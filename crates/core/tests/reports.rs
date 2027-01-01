@@ -135,7 +135,7 @@ fn m2_zh_report_pdf_extracts_every_value_exactly() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    for (p, v) in [("report.ocr", "1.0.1"), ("report.extract", "1.1.0"), ("link.rules", "1.1.0"), ("index.search", "1.1.0")] {
+    for (p, v) in [("report.ocr", "1.1.0"), ("report.extract", "1.2.0"), ("link.rules", "1.1.0"), ("index.search", "1.1.0")] {
         assert!(runs.contains(&(p.to_string(), v.to_string())), "{p}@{v} in {runs:?}");
     }
 }
@@ -659,6 +659,81 @@ fn a_clinic_pdf_with_parenthesised_ranges_and_a_print_date() {
 }
 
 /// A rebuild from the vault reproduces the new documents too.
+/// An annual report whose second page sets this visit beside the last one
+/// (`上次（2024-03-05） 本次（2025-03-11）`).
+#[test]
+fn a_comparison_page_gives_only_this_visits_values() {
+    let (_dir, app) = new_app();
+    let s = spec("zh-annual-2025");
+    let doc = import(&app, "zh-annual-2025.pdf", Lang::Zh);
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!(d["issued_at"], "2025-03-13", "the report date; the comparison's 2024-03-05 is another visit");
+    assert_eq!((&d["pages"], &d["results"], &d["pending_review"]), (&json!(5), &json!(20), &json!(2)));
+    // Every row of the report's own tables, once: what the comparison
+    // repeats adds nothing.
+    assert_matches_spec(&app, &s, "zh-annual-2025.pdf", &doc);
+    let results = labs(&app);
+    let got = by_code(&results, &doc);
+    assert_eq!((got["6690-2"]["value"].as_f64(), got["6690-2"]["source"]["page"].as_i64()), (Some(6.08), Some(1)));
+    assert_eq!((got["1558-6"]["value"].as_f64(), got["1558-6"]["source"]["page"].as_i64()), (Some(4.87), Some(3)));
+    assert!(got.values().all(|r| r["flag_as_printed"].is_null() || r["code"] == "2093-3"), "a trend arrow is not a flag");
+
+    // What only the comparison shows waits for review, with this visit's
+    // value: urea (4.81 last time) and a creatine kinase that had no
+    // earlier value. Homocysteine was measured last time only: nothing.
+    let queue = app.query().review_queue(&ReviewQuery { document: Some(doc.clone()), ..Default::default() }).unwrap();
+    let waiting: Vec<(&str, Option<f64>, i64, Vec<&str>)> = queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let reasons = i["reasons"].as_array().unwrap().iter().map(|r| r.as_str().unwrap()).collect();
+            (i["code"].as_str().unwrap(), i["value"].as_f64(), i["source"]["page"].as_i64().unwrap(), reasons)
+        })
+        .collect();
+    assert_eq!(waiting, [("22664-7", Some(4.26), 2, vec!["low_confidence"]), ("local:肌酸激酶", Some(141.0), 2, vec!["unmapped_analyte", "low_confidence"])]);
+    let urea = &queue["items"][0];
+    assert_eq!((urea["ref_low"].as_f64(), urea["ref_high"].as_f64(), urea["flag_as_printed"].as_str()), (Some(2.6), Some(7.5), None));
+
+    // Nothing the last visit showed is anywhere in the index.
+    let earlier = [5.63, 4.46, 131.0, 5.02, 4.81, 9.8];
+    let stored: Vec<f64> = app
+        .conn()
+        .prepare("SELECT value_num FROM observations WHERE value_num IS NOT NULL")
+        .unwrap()
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(stored.len() >= 20 && stored.iter().all(|v| !earlier.contains(v)), "{stored:?}");
+}
+
+/// The same report as a phone's scrolling screenshot: five pages in one
+/// image 1071 pixels wide and 7575 high, which is read in four bands.
+#[test]
+fn a_long_screenshot_is_read_from_top_to_bottom() {
+    let (_dir, app) = new_app();
+    let s = spec("zh-annual-2025");
+    let doc = import(&app, "zh-annual-2025.long.jpg", Lang::Zh);
+    let d = app.query().document(&doc, true).unwrap();
+    assert_eq!((&d["pages"], &d["issued_at"]), (&json!(1), &json!("2025-03-13")));
+    let text = d["text"]["content"].as_str().unwrap();
+    // The first page's title and the last page's footer are both there, and
+    // a line in the overlap of two bands is there once.
+    for (words, times) in [("健康体检报告", 5), ("第 5 页", 1), ("历史指标对比", 1)] {
+        let found = text.replace(' ', "").matches(&words.replace(' ', "")).count();
+        assert_eq!(found, times, "{words}");
+    }
+    // Small print read by OCR: one value waits with a misread decimal
+    // point, besides the two rows only the comparison shows.
+    assert_eq!((&d["results"], &d["pending_review"]), (&json!(19), &json!(3)));
+    assert_eq!(review_against_truth(&app, &s, "zh-annual-2025.long.jpg", &doc), 3);
+    assert_matches_spec(&app, &s, "zh-annual-2025.long.jpg", &doc);
+    let results = labs(&app);
+    let got = by_code(&results, &doc);
+    assert_eq!(got["25428-4"]["value_text"], "阴性", "the last table of the last page");
+}
+
 #[test]
 fn screenshots_rebuild_identically() {
     let (_dir, app) = new_app();

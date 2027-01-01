@@ -14,6 +14,10 @@
 //! names and ranges onto a second line, and sometimes show a row with no
 //! value at all. A screenshot of an imaging viewer has no lab rows; its
 //! overlay gives the study's date and where it was done.
+//!
+//! A checkup report may also set this visit's results beside an earlier
+//! visit's (`上次（…） 本次（…）`). Only this visit's column is read there,
+//! and only for what the report's own tables do not already show.
 
 use chrono::NaiveDate;
 
@@ -59,7 +63,35 @@ struct Table {
     specimen: Specimen,
     /// The title the rows sit under: `血脂二号（TG、TC、HDL、LDL）`.
     panel: Option<String>,
+    /// The rows hold one result column per visit.
+    visits: Option<Visits>,
 }
+
+/// Where the visits of a comparison table sit: the header
+/// `上次（2025-03-04） 本次（2026-03-10）` stands over two pairs of result
+/// and reference columns.
+#[derive(Debug, Clone, PartialEq)]
+struct Visits {
+    /// Centre of the columns of the visit the report is about.
+    current: f64,
+    /// Centres of the columns of earlier visits.
+    earlier: Vec<f64>,
+    /// Left edge of the leftmost visit: a row's name starts before it.
+    left: f64,
+}
+
+impl Visits {
+    /// Whether a cell sits in the columns of the report's own visit.
+    fn current(&self, cell: &Cell) -> bool {
+        let d = (cell.cx() - self.current).abs();
+        self.earlier.iter().all(|e| d < (cell.cx() - e).abs())
+    }
+}
+
+/// Confidence of a value that a comparison table is the only source of.
+/// Which column is this visit's rests on the header alone, so such a value
+/// waits for review (the default threshold is 0.9).
+const COMPARED_CONFIDENCE: f64 = 0.8;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
 enum Specimen {
@@ -78,6 +110,8 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
     // back between its neighbours.
     let mut blank: Vec<(usize, BlankRow)> = Vec::new();
     let mut result_order: Vec<usize> = Vec::new();
+    // For every result, whether it was read from a comparison table.
+    let mut compared: Vec<bool> = Vec::new();
     let mut panels: Vec<String> = Vec::new();
     let mut dates: Vec<(u8, NaiveDate)> = Vec::new();
     let mut provider = None;
@@ -98,8 +132,10 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
             viewer.read(&line.text);
         }
         // A title does not carry over a page break: the next page's rows
-        // would sit under whatever was printed last on this one.
+        // would sit under whatever was printed last on this one. Neither do
+        // the columns of a comparison table, whose header every page repeats.
         table.panel = None;
+        table.visits = None;
         let mut loose_title: Option<String> = None;
         for row in &group_rows(line_cells(&page.lines)) {
             let text = row.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
@@ -110,21 +146,38 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
                     latin += 1;
                 }
             }
-            if let Some(d) = labelled_date(&text) {
-                dates.push(d);
-            }
             let parsed = parse_row(row, &table);
+            // The header of a comparison table holds an earlier visit's date
+            // too; only this visit's counts, as the day of the examination.
+            match &parsed {
+                Row::Visits(_, date) => dates.extend(date.map(|d| (1, d))),
+                _ => dates.extend(labelled_date(&text)),
+            }
             let above = loose_title.take();
             match parsed {
+                Row::Visits(visits, _) => {
+                    // The category column beside such a table wraps (`血常` /
+                    // `规`): its pieces are not titles.
+                    table = Table { visits: Some(visits), ..Table::default() };
+                }
                 Row::Header(ref_first) => {
+                    // Under `上次 … 本次 …` the header names the result
+                    // column once per visit; any other header starts an
+                    // ordinary table.
+                    if value_columns(row) < 2 {
+                        table.visits = None;
+                    }
                     table.ref_first = ref_first;
                     // `血脂二号 …        预览报告 〉` right above the header:
                     // a title with a link beside it.
-                    if let Some(title) = above {
+                    if let (Some(title), None) = (above, &table.visits) {
                         table.specimen = specimen_of(&title);
                         table.panel = Some(title);
                     }
                 }
+                // Beside a comparison a short line is a piece of the wrapped
+                // category, unless an ordinary table's header comes next.
+                Row::Section(title) if table.visits.is_some() => loose_title = Some(title),
                 Row::Section(title) => {
                     table.specimen = specimen_of(&title);
                     table.panel = Some(title);
@@ -147,6 +200,7 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
                     match built {
                         Some(Built::Result(res)) => {
                             result_order.push(place);
+                            compared.push(r.compared);
                             results.push(*res);
                         }
                         Some(Built::Blank(b)) => blank.push((place, b)),
@@ -158,6 +212,17 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
         }
     }
     dates.sort_by_key(|(priority, _)| *priority);
+    // A comparison table repeats what the report's own tables show. Where a
+    // result has a row of its own, that row stands and the copy goes.
+    if compared.iter().any(|c| *c) {
+        let key = |r: &LabResult| r.loinc.clone().unwrap_or_else(|| labs::name_key(&r.analyte_name));
+        let own: Vec<String> = results.iter().zip(&compared).filter(|(_, c)| !**c).map(|(r, _)| key(r)).collect();
+        let keep: Vec<bool> = results.iter().zip(&compared).map(|(r, c)| !*c || !own.contains(&key(r))).collect();
+        let mut kept = keep.iter();
+        results.retain(|_| *kept.next().expect("one flag per result"));
+        let mut kept = keep.iter();
+        result_order.retain(|_| *kept.next().expect("one flag per result"));
+    }
     // A table that shows no value anywhere has none to misread: where OCR
     // made something up for an empty cell, the row is empty like the rest.
     if !blank.is_empty() && results.iter().all(|r: &LabResult| r.value.is_none() && r.confidence == 0.0) {
@@ -587,10 +652,15 @@ struct ResultRow<'a> {
     range: Option<(RefRange, &'a Cell)>,
     /// The row reads reference range, then value.
     ref_first: bool,
+    /// The row comes from a table with one result column per visit.
+    compared: bool,
     cells: &'a [Cell],
 }
 
 enum Row<'a> {
+    /// The header of a comparison table, with the date of the visit the
+    /// report is about.
+    Visits(Visits, Option<NaiveDate>),
     /// A table header; true when the reference range is left of the value.
     Header(bool),
     Section(String),
@@ -621,6 +691,38 @@ fn header_layout(row: &[Cell]) -> Option<bool> {
     };
     let (value, range) = (column(VALUE_HEADERS)?, column(RANGE_HEADERS)?);
     Some(range < value)
+}
+
+/// How many cells of a header row name the result column.
+fn value_columns(row: &[Cell]) -> usize {
+    row.iter()
+        .filter(|c| {
+            let t = labs::fold(&c.text).to_lowercase();
+            t.chars().count() <= 16 && VALUE_HEADERS.iter().any(|w| t.contains(w))
+        })
+        .count()
+}
+
+const CURRENT_VISIT: &[&str] = &["本次"];
+const EARLIER_VISIT: &[&str] = &["上次", "前次", "上一次"];
+
+/// `上次（2025-03-04） 本次（2026-03-10）`: the header of a table that puts
+/// this visit's results beside an earlier visit's. Each visit is a short
+/// cell of its own; a sentence that mentions both is one long cell.
+fn visits_header(row: &[Cell]) -> Option<(Visits, Option<NaiveDate>)> {
+    if row.len() > 6 || row.iter().any(|c| c.text.chars().count() > 24) {
+        return None;
+    }
+    let named = |c: &Cell, words: &[&str]| words.iter().any(|w| c.text.contains(w));
+    let mut current = row.iter().filter(|c| named(c, CURRENT_VISIT) && !named(c, EARLIER_VISIT));
+    let (this, None) = (current.next()?, current.next()) else { return None };
+    let earlier: Vec<&Cell> = row.iter().filter(|c| named(c, EARLIER_VISIT) && !named(c, CURRENT_VISIT)).collect();
+    if earlier.is_empty() {
+        return None;
+    }
+    let left = earlier.iter().fold(this.bbox[0], |x, c| x.min(c.bbox[0]));
+    let visits = Visits { current: this.cx(), earlier: earlier.iter().map(|c| c.cx()).collect(), left };
+    Some((visits, find_date(&labs::fold(&this.text))))
 }
 
 /// Whether the cells follow each other like the words of one line (rather
@@ -667,10 +769,16 @@ fn specimen_of(title: &str) -> Specimen {
 }
 
 fn parse_row<'a>(row: &'a [Cell], table: &Table) -> Row<'a> {
+    if let Some((visits, date)) = visits_header(row) {
+        return Row::Visits(visits, date);
+    }
     if let Some(ref_first) = header_layout(row) {
         return Row::Header(ref_first);
     }
     let toks: Vec<Tok> = row.iter().map(|c| classify(&c.text)).collect();
+    if let Some(visits) = &table.visits {
+        return parse_compared(row, &toks, visits);
+    }
     let mut i = 0;
     let mut name = Vec::new();
     while i < row.len() && matches!(toks[i], Tok::Text) {
@@ -735,7 +843,76 @@ fn parse_row<'a>(row: &'a [Cell], table: &Table) -> Row<'a> {
             _ => {}
         }
     }
-    Row::Result(ResultRow { name: joined, value, value_cell, flag, unit, glued_unit, range, ref_first: false, cells: row })
+    Row::Result(ResultRow { name: joined, value, value_cell, flag, unit, glued_unit, range, ref_first: false, compared: false, cells: row })
+}
+
+/// A dash that stands for "nothing here".
+fn placeholder(t: &str) -> bool {
+    let t = t.trim();
+    !t.is_empty() && t.chars().all(|c| matches!(c, '-' | '—' | '–' | '－' | '‐' | '―' | '/'))
+}
+
+/// Reads a row of a comparison table: the value and reference range of the
+/// visit the report is about, by where its columns sit. What an earlier
+/// visit showed belongs to that visit's own report and is never taken; an
+/// arrow in such a table says which way a value moved, not that it is
+/// outside its range, so it is no flag.
+///
+/// ```text
+/// 白细胞计数   5.63  3.5--9.5   6.08  3.5--9.5   10^9/L
+/// 肌酸激酶—          —          141   40--200    U/L
+/// ```
+fn parse_compared<'a>(row: &'a [Cell], toks: &[Tok], visits: &Visits) -> Row<'a> {
+    let dashes: &[char] = &['-', '—', '–', '－', '‐', '―'];
+    let mut i = 0;
+    let mut name = Vec::new();
+    while i < row.len() && matches!(toks[i], Tok::Text) && row[i].bbox[0] < visits.left {
+        // An earlier visit's empty cell may be glued to the name.
+        name.push(row[i].text.trim_end_matches(dashes));
+        i += 1;
+    }
+    let joined = name.join(" ").trim().to_string();
+    if joined.is_empty() {
+        return Row::Other;
+    }
+    if i == row.len() {
+        return title(row).map_or(Row::Other, Row::Section);
+    }
+    // This visit's cells in reading order: its result, then its range.
+    let mine: Vec<(&Tok, &Cell)> = toks[i..]
+        .iter()
+        .zip(&row[i..])
+        .filter(|(tok, cell)| visits.current(cell) && (placeholder(&cell.text) || !matches!(tok, Tok::Unit | Tok::Flag(_) | Tok::Text)))
+        .collect();
+    let Some((tok, cell)) = mine.first().copied() else { return Row::Other };
+    let mut flag = None;
+    let mut glued_unit = None;
+    let value = match tok {
+        _ if placeholder(&cell.text) => return Row::Other,
+        Tok::Num(v) => Value::Num(*v),
+        Tok::NumFlag(v, f) => {
+            flag = Some(f.clone());
+            Value::Num(*v)
+        }
+        Tok::NumUnit(v, u, f) => {
+            flag = f.clone();
+            glued_unit = Some(u.clone());
+            Value::Num(*v)
+        }
+        Tok::Qual => Value::Text(labs::fold(&cell.text).trim().to_string()),
+        // `<1.50` with its range after it is a censored value; alone it
+        // may as well be the range of a result that is not there.
+        Tok::Range(r) if mine.len() >= 2 && (r.low.is_none() || r.high.is_none()) => Value::Text(r.text.clone()),
+        Tok::Garbled => Value::Unreadable(cell.text.clone()),
+        _ => return Row::Other,
+    };
+    let range = mine[1..].iter().find_map(|(tok, cell)| match tok {
+        Tok::Range(r) => Some((r.clone(), *cell)),
+        Tok::Qual if matches!(value, Value::Text(_)) && !placeholder(&cell.text) => labs::parse_range(&cell.text).map(|r| (r, *cell)),
+        _ => None,
+    });
+    let unit = if glued_unit.is_some() { None } else { toks[i..].iter().zip(&row[i..]).find(|(t, _)| matches!(t, Tok::Unit)).map(|(_, c)| c) };
+    Row::Result(ResultRow { name: joined, value, value_cell: Some(cell), flag, unit, glued_unit, range, ref_first: false, compared: true, cells: row })
 }
 
 /// Whether the cells after the name read reference range, then value. The
@@ -818,7 +995,7 @@ fn parse_reference_first<'a>(row: &'a [Cell], toks: &[Tok], name: String, start:
         (Value::Unreadable(String::new()), None)
     };
     let unit = if glued_unit.is_some() { None } else { value_unit.or(range_units.first().copied()) };
-    Row::Result(ResultRow { name, value, value_cell, flag, unit, glued_unit, range, ref_first: true, cells: row })
+    Row::Result(ResultRow { name, value, value_cell, flag, unit, glued_unit, range, ref_first: true, compared: false, cells: row })
 }
 
 /// Second-pass cells at the same spot as `cell`, left to right.
@@ -1030,6 +1207,9 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
             .map(|c| c.text.trim().to_string())
     });
     let flag = r.flag.clone().or_else(|| {
+        if r.compared {
+            return None;
+        }
         let taken: Vec<&Cell> = r.unit.into_iter().chain(r.range.as_ref().map(|(_, c)| *c)).collect();
         in_band(r.cells, alt, after, f64::INFINITY)
             .filter(|c| !taken.iter().any(|t| c.cx() >= t.bbox[0] && c.cx() <= t.bbox[2]))
@@ -1058,7 +1238,8 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
             None => cell.conf,
         },
     };
-    let confidence = (name_c.min(value_c).min(unit_c).min(range_c) * 100.0).round() / 100.0;
+    let compared_c = if r.compared { COMPARED_CONFIDENCE } else { 1.0 };
+    let confidence = (name_c.min(value_c).min(unit_c).min(range_c).min(compared_c) * 100.0).round() / 100.0;
 
     let bbox = r.cells.iter().skip(1).fold(r.cells[0].bbox, |b, c| union(&b, &c.bbox));
     let (ref_low, ref_high, ref_text) = match &r.range {
@@ -1460,6 +1641,107 @@ mod tests {
             ]
         );
         assert_eq!(x.results[4].value_text.as_deref(), Some("neg"));
+    }
+
+    /// A page with the report's own table, then a table that sets this
+    /// visit beside the last one. `dated` adds the line with the report date.
+    fn compared(dated: bool) -> OcrDocument {
+        let mut lines = vec![
+            line(40.0, &[("血常规", 50.0)]),
+            line(60.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 360.0), ("参考范围", 460.0)]),
+            line(80.0, &[("白细胞计数(WBC)", 50.0), ("6.08", 250.0), ("×10⁹/L", 360.0), ("3.5-9.5", 460.0)]),
+            line(120.0, &[("历史指标对比", 261.0)]),
+            line(140.0, &[("上次（2024-03-05）", 201.0), ("本次（2025-03-11）", 326.0)]),
+            line(155.0, &[("类别", 20.0), ("项目", 100.0), ("单位", 471.0), ("趋势", 530.0)]),
+            line(170.0, &[("结果", 223.0), ("参考区间", 276.0), ("结果", 346.0), ("参考区间", 401.0)]),
+            line(190.0, &[("白细胞计数", 60.0), ("5.63", 222.0), ("3.5--9.5", 270.0), ("6.08", 346.0), ("3.5--9.5", 396.0), ("10^9/L", 466.0), ("↑", 534.0)]),
+            // The category beside the rows wraps, sometimes onto a row's line.
+            line(203.0, &[("生化", 20.0)]),
+            line(212.0, &[("检测", 20.0), ("尿素", 60.0), ("4.81", 222.0), ("2.6--7.5", 270.0), ("4.26", 346.0), ("2.6--7.5", 396.0), ("mmol/L", 466.0), ("↓", 534.0)]),
+            // Nothing measured last time: the empty cell is glued to the name.
+            line(234.0, &[("肌酐—", 60.0), ("—", 288.0), ("62", 347.0), ("41--73", 401.0), ("μmol/L", 466.0)]),
+            // Nothing measured this time.
+            line(256.0, &[("同型半胱氨酸", 60.0), ("9.8", 222.0), ("0--15", 276.0), ("—", 350.0), ("—", 412.0), ("μmol/L", 466.0)]),
+            line(278.0, &[("甲胎蛋白（定量）", 60.0), ("1.74", 222.0), ("<10", 280.0), ("<1.30", 340.0), ("≤10", 405.0), ("ng/mL", 466.0)]),
+        ];
+        if dated {
+            lines.insert(0, line(20.0, &[("报告日期：2025年03月13日", 50.0)]));
+        }
+        doc(lines, "text_layer")
+    }
+
+    #[test]
+    fn a_comparison_table_gives_this_visits_column_only() {
+        let x = extract(&compared(true), None);
+        let rows: Vec<(&str, Option<f64>, Option<&str>)> = x.results.iter().map(|r| (r.analyte_name.as_str(), r.value, r.value_text.as_deref())).collect();
+        assert_eq!(
+            rows,
+            [
+                ("白细胞计数(WBC)", Some(6.08), None),
+                ("检测 尿素", Some(4.26), None),
+                ("肌酐", Some(62.0), None),
+                ("甲胎蛋白(定量)", None, Some("<1.30")),
+            ],
+            "{:#?}",
+            x.results
+        );
+        // The white-cell count has a row of its own: the copy is dropped.
+        let wbc = &x.results[0];
+        assert_eq!((wbc.ref_low, wbc.ref_high, wbc.confidence), (Some(3.5), Some(9.5), 1.0));
+        // Urea is only in the comparison: this visit's value and range, and
+        // the arrow that says it fell is not a flag. It waits for review.
+        let urea = &x.results[1];
+        assert_eq!((urea.loinc.as_deref(), urea.unit.as_deref()), (Some("22664-7"), Some("mmol/L")));
+        assert_eq!((urea.ref_low, urea.ref_high, urea.flag_as_printed.as_deref()), (Some(2.6), Some(7.5), None));
+        assert_eq!(urea.confidence, COMPARED_CONFIDENCE);
+        let creatinine = &x.results[2];
+        assert_eq!((creatinine.loinc.as_deref(), creatinine.ref_low, creatinine.ref_high), (Some("2160-0"), Some(41.0), Some(73.0)));
+        assert_eq!(x.results[3].ref_high, Some(10.0));
+        assert!(x.results.iter().all(|r| r.panel.as_deref() != Some("生化")), "a wrapped category is not a panel");
+        // The report's own date stands; the comparison names the visit.
+        assert_eq!(x.report.issued_at.as_deref(), Some("2025-03-13"));
+        assert_eq!(extract(&compared(false), None).report.issued_at.as_deref(), Some("2025-03-11"));
+    }
+
+    #[test]
+    fn an_ordinary_table_ends_a_comparison() {
+        let mut d = compared(true);
+        d.pages[0].lines.extend([
+            line(320.0, &[("肾功能", 50.0)]),
+            line(340.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 360.0), ("参考范围", 460.0)]),
+            line(360.0, &[("尿酸(UA)", 50.0), ("337", 250.0), ("μmol/L", 360.0), ("155-357", 460.0)]),
+        ]);
+        let x = extract(&d, None);
+        let uric = x.results.last().unwrap();
+        assert_eq!((uric.loinc.as_deref(), uric.value, uric.confidence), (Some("3084-1"), Some(337.0), 1.0));
+        assert_eq!(uric.panel.as_deref(), Some("肾功能"));
+        // On the next page the columns of the comparison are forgotten too.
+        let mut two = compared(true);
+        two.pages.push(OcrPage {
+            page: 2,
+            width: 595.0,
+            height: 842.0,
+            source: "text_layer".into(),
+            lines: vec![line(60.0, &[("尿酸(UA)", 50.0), ("337", 250.0), ("μmol/L", 360.0), ("155-357", 460.0)])],
+            alt_lines: None,
+        });
+        let x = extract(&two, None);
+        assert_eq!(x.results.last().map(|r| (r.page, r.value, r.confidence)), Some((2, Some(337.0), 1.0)));
+    }
+
+    #[test]
+    fn a_sentence_about_both_visits_is_not_a_comparison_header() {
+        let d = doc(
+            vec![
+                line(20.0, &[("本次体检结果与上次相比，血脂有所改善。", 50.0)]),
+                line(40.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 360.0), ("参考范围", 460.0)]),
+                line(60.0, &[("尿酸(UA)", 50.0), ("337", 250.0), ("μmol/L", 360.0), ("155-357", 460.0)]),
+            ],
+            "text_layer",
+        );
+        let x = extract(&d, None);
+        assert_eq!(x.results.len(), 1);
+        assert_eq!((x.results[0].value, x.results[0].confidence), (Some(337.0), 1.0));
     }
 
     #[test]

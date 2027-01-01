@@ -77,8 +77,9 @@ pub struct ReportSpec {
     pub header: Vec<String>,
     pub columns: Vec<Column>,
     pub pages: Vec<PageSpec>,
-    /// `pdf`, `scan` (image-only PDF), `photo` (one JPEG per page) and
-    /// `screenshot` (one phone screenshot per page).
+    /// `pdf`, `scan` (image-only PDF), `photo` (one JPEG per page),
+    /// `screenshot` (one phone screenshot per page) and `long` (one long
+    /// screenshot: every page stitched into a single tall image).
     pub outputs: Vec<String>,
     #[serde(default)]
     pub photo: Option<PhotoSpec>,
@@ -103,6 +104,7 @@ impl ReportSpec {
             match o.as_str() {
                 "pdf" => out.push(Variant { file: format!("{}.pdf", self.id), output: o.clone(), pages: all.clone() }),
                 "scan" => out.push(Variant { file: format!("{}.scan.pdf", self.id), output: o.clone(), pages: all.clone() }),
+                "long" => out.push(Variant { file: format!("{}.long.jpg", self.id), output: o.clone(), pages: all.clone() }),
                 "photo" | "screenshot" => out.extend(all.iter().map(|p| Variant {
                     file: format!("{}.{o}-p{p}.jpg", self.id),
                     output: o.clone(),
@@ -121,8 +123,10 @@ impl ReportSpec {
         let mut out = Vec::new();
         for (i, spec_page) in v.pages.iter().enumerate() {
             let page = &self.pages[*spec_page as usize - 1];
+            // A long screenshot is a single image: every row is on its page 1.
+            let number = if v.output == "long" { 1 } else { i as u32 + 1 };
             for s in &page.sections {
-                out.extend(s.rows.iter().filter(|r| !r.value.is_empty()).map(|r| (i as u32 + 1, r)));
+                out.extend(s.rows.iter().filter(|r| !r.value.is_empty()).map(|r| (number, r)));
             }
         }
         out

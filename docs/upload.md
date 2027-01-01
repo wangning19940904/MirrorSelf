@@ -135,7 +135,8 @@ never the name, and never the file contents.
   page shows the error next to it.
 - Where the hub has OCR, every uploaded PDF and image is read to see whether
   it is a report, up to 80 pages and 64 MiB: on an M-series Mac mini, under
-  a second for a screenshot and about 0.7 s per scanned page. A batch of
+  a second for a screenshot and about 0.7 s per scanned page. A long
+  scrolling screenshot is read in bands, about a second each. A batch of
   holiday photos takes that much longer.
 - Re-uploading identical bytes stores nothing new (`created: false`, "Already
   on the hub").

@@ -53,8 +53,9 @@ development package.
   you change `fixtures/apple-health/export.xml`, update
   `crates/core/tests/acceptance.rs` with it.
 - Checkup-report fixtures are generated: a spec (`fixtures/reports/**/*.json`,
-  renderer input and ground truth) is drawn as a PDF, a scan, photos or phone
-  screenshots (a clinic app's result page, an imaging viewer) by
+  renderer input and ground truth) is drawn as a PDF, a scan, photos, phone
+  screenshots (a clinic app's result page, an imaging viewer) or one long
+  screenshot of every page by
   `tools/report-fixtures/render.swift`, and OCR is recorded next to each file
   (`*.ocr.json`). After changing a spec, the renderer or the Swift OCR helper,
   run `tools/report-fixtures/regenerate.sh` on a Mac and commit the results.

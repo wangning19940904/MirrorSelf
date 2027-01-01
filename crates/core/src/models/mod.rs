@@ -30,7 +30,7 @@ use crate::error::invalid;
 pub use validate::{validate, Context as ValidateContext, Reason, Validated};
 
 /// Version of the built-in extractor; part of `report.extract`'s outputs.
-pub const RULES_VERSION: &str = "1.1.0";
+pub const RULES_VERSION: &str = "1.2.0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentInput<'a> {

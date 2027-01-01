@@ -49,8 +49,8 @@ use crate::sources::{
 };
 use crate::vault::RawMeta;
 
-pub const OCR: Processor = Processor { name: "report.ocr", version: "1.0.1" };
-pub const EXTRACT: Processor = Processor { name: "report.extract", version: "1.1.0" };
+pub const OCR: Processor = Processor { name: "report.ocr", version: "1.1.0" };
+pub const EXTRACT: Processor = Processor { name: "report.extract", version: "1.2.0" };
 
 pub static SOURCE: Source = Source {
     imports: &[ImportSpec {
@@ -691,7 +691,7 @@ mod tests {
     }
 
     /// Every report in the eval and acceptance sets (PDFs, scans, photos,
-    /// screenshots; 64 recordings) would be filed if it arrived as an upload.
+    /// screenshots; 66 recordings) would be filed if it arrived as an upload.
     #[test]
     fn every_fixture_report_passes_as_an_upload() {
         use crate::models::recorded::Recording;
@@ -715,6 +715,6 @@ mod tests {
                 seen += 1;
             }
         }
-        assert_eq!(seen, 64);
+        assert_eq!(seen, 66);
     }
 }

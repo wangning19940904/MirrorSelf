@@ -18,7 +18,7 @@ import ImageIO
 import PDFKit
 import Vision
 
-let helperVersion = "1.1.0"
+let helperVersion = "1.2.0"
 
 struct Word: Encodable {
     let text: String
@@ -69,9 +69,10 @@ func passes(_ lang: String?) -> (primary: [String], primaryCorrection: Bool, alt
     }
 }
 
-/// Recognizes text in `image`; boxes are shifted by `offsetX` pixels and
-/// divided by `scale` (pixels → output units).
-func recognize(_ image: CGImage, languages: [String], correction: Bool, scale: CGFloat, offsetX: CGFloat = 0) throws -> [Line] {
+/// Recognizes text in `image`; boxes are shifted by `offsetX` and `offsetY`
+/// pixels and divided by `scale` (pixels → output units).
+func recognize(_ image: CGImage, languages: [String], correction: Bool, scale: CGFloat, offsetX: CGFloat = 0,
+               offsetY: CGFloat = 0) throws -> [Line] {
     let request = VNRecognizeTextRequest()
     request.recognitionLevel = .accurate
     request.recognitionLanguages = languages
@@ -80,7 +81,8 @@ func recognize(_ image: CGImage, languages: [String], correction: Bool, scale: C
 
     let w = CGFloat(image.width), h = CGFloat(image.height)
     func toTopLeft(_ n: CGRect) -> CGRect {
-        CGRect(x: (n.minX * w + offsetX) / scale, y: (1 - n.maxY) * h / scale, width: n.width * w / scale, height: n.height * h / scale)
+        CGRect(x: (n.minX * w + offsetX) / scale, y: ((1 - n.maxY) * h + offsetY) / scale, width: n.width * w / scale,
+               height: n.height * h / scale)
     }
     var lines: [Line] = []
     for observation in request.results ?? [] {
@@ -118,13 +120,58 @@ func overlaps(_ a: [Double], _ b: [Double]) -> Bool {
 /// The whole image, then two overlapping vertical strips: on a full page
 /// Vision sometimes drops a column of short numbers that it reads fine in a
 /// narrower crop. Strip lines fill in what the full pass missed.
-func recognizeTiled(_ image: CGImage, languages: [String], correction: Bool, scale: CGFloat) throws -> [Line] {
-    var lines = try recognize(image, languages: languages, correction: correction, scale: scale)
+func recognizeTiled(_ image: CGImage, languages: [String], correction: Bool, scale: CGFloat, offsetY: CGFloat = 0) throws -> [Line] {
+    var lines = try recognize(image, languages: languages, correction: correction, scale: scale, offsetY: offsetY)
     let w = CGFloat(image.width), h = CGFloat(image.height)
     for (a, b) in [(0.0, 0.58), (0.42, 1.0)] as [(CGFloat, CGFloat)] {
         let rect = CGRect(x: (w * a).rounded(), y: 0, width: (w * (b - a)).rounded(), height: h)
         guard let crop = image.cropping(to: rect) else { continue }
-        for line in try recognize(crop, languages: languages, correction: correction, scale: scale, offsetX: rect.minX) {
+        for line in try recognize(crop, languages: languages, correction: correction, scale: scale, offsetX: rect.minX, offsetY: offsetY) {
+            if !lines.contains(where: { overlaps($0.bbox, line.bbox) }) {
+                lines.append(line)
+            }
+        }
+    }
+    return lines
+}
+
+/// The rows (top, bottom) an image is read in. A long screenshot, many
+/// screens stitched into one image, is far taller than anything Vision
+/// reads: it shrinks the image until small print is lost, and for one tens
+/// of thousands of pixels high it returns nothing at all. Such an image is
+/// read in bands about two widths high. Bands overlap by a fifth of the
+/// width, so a line cut by the edge of one band is whole in the next.
+func bands(width: CGFloat, height: CGFloat) -> [(top: CGFloat, bottom: CGFloat)] {
+    let band = (width * 2).rounded(), overlap = (width * 0.2).rounded()
+    guard width > 0, height > band * 1.5 else { return [(0, height)] }
+    var out: [(top: CGFloat, bottom: CGFloat)] = []
+    var top: CGFloat = 0
+    while true {
+        let bottom = min(top + band, height)
+        out.append((top, bottom))
+        if bottom >= height { break }
+        top = bottom - overlap
+    }
+    return out
+}
+
+/// `recognizeTiled` over each band of a tall image; an image of ordinary
+/// proportions is one band and is read exactly as before.
+func recognizeBanded(_ image: CGImage, languages: [String], correction: Bool, scale: CGFloat) throws -> [Line] {
+    let w = CGFloat(image.width), h = CGFloat(image.height)
+    let parts = bands(width: w, height: h)
+    if parts.count == 1 {
+        return try recognizeTiled(image, languages: languages, correction: correction, scale: scale)
+    }
+    // A line this close to a cut edge may be half a line.
+    let edge: CGFloat = 4
+    var lines: [Line] = []
+    for (top, bottom) in parts {
+        guard let crop = image.cropping(to: CGRect(x: 0, y: top, width: w, height: bottom - top)) else { continue }
+        for line in try recognizeTiled(crop, languages: languages, correction: correction, scale: scale, offsetY: top) {
+            let cutAbove = top > 0 && CGFloat(line.bbox[1]) * scale - top < edge
+            let cutBelow = bottom < h && bottom - CGFloat(line.bbox[3]) * scale < edge
+            if cutAbove || cutBelow { continue }
             if !lines.contains(where: { overlaps($0.bbox, line.bbox) }) {
                 lines.append(line)
             }
@@ -135,8 +182,8 @@ func recognizeTiled(_ image: CGImage, languages: [String], correction: Bool, sca
 
 func twoPasses(_ image: CGImage, lang: String?, scale: CGFloat) throws -> ([Line], [Line]) {
     let p = passes(lang)
-    let lines = try recognizeTiled(image, languages: p.primary, correction: p.primaryCorrection, scale: scale)
-    let alt = try recognizeTiled(image, languages: p.alt, correction: p.altCorrection, scale: scale)
+    let lines = try recognizeBanded(image, languages: p.primary, correction: p.primaryCorrection, scale: scale)
+    let alt = try recognizeBanded(image, languages: p.alt, correction: p.altCorrection, scale: scale)
     return (lines, alt)
 }
 
