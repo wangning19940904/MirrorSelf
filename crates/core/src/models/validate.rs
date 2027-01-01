@@ -5,14 +5,15 @@
 use serde::Serialize;
 
 use super::LabResult;
-use crate::labs::{self, Analyte};
+use crate::labs::{self, Analyte, Dictionary};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Reason {
     /// Confidence below the threshold (default 0.9).
     LowConfidence,
-    /// The analyte has no LOINC mapping.
+    /// The analyte is not in the dictionary: neither a built-in nor one a
+    /// schema pack defines.
     UnmappedAnalyte,
     /// Missing, unreadable or wrong unit for this analyte.
     UnitMismatch,
@@ -41,18 +42,20 @@ impl Reason {
 }
 
 #[derive(Debug, Clone)]
-pub struct Validated {
-    pub analyte: Option<&'static Analyte>,
+pub struct Validated<'d> {
+    pub analyte: Option<&'d Analyte>,
     pub code_system: &'static str,
     pub code: String,
     /// UCUM when recognized, otherwise as printed.
     pub unit: Option<String>,
     pub value_canonical: Option<f64>,
-    pub unit_canonical: Option<&'static str>,
+    pub unit_canonical: Option<&'d str>,
     pub reasons: Vec<Reason>,
 }
 
-pub struct Context {
+pub struct Context<'d> {
+    /// The lab dictionary of this home: built-ins plus schema packs.
+    pub dict: &'d Dictionary,
     pub threshold: f64,
     /// Whether this report prints flags at all; if it does, an unflagged
     /// value outside its printed range is suspicious.
@@ -65,22 +68,22 @@ fn censored(text: Option<&str>) -> bool {
     text.is_some_and(|t| labs::fold(t).trim_start().starts_with(['<', '>', '≤', '≥']))
 }
 
-pub fn validate(r: &LabResult, ctx: &Context) -> Validated {
+pub fn validate<'d>(r: &LabResult, ctx: &Context<'d>) -> Validated<'d> {
+    let dict = ctx.dict;
     let mut reasons = Vec::new();
     let analyte = r
         .loinc
         .as_deref()
-        .filter(|c| labs::loinc_is_valid(c))
-        .and_then(labs::by_loinc)
+        .and_then(|c| dict.by_code(c))
         // A provider that names no code gets the name looked up, but never
         // against blood analytes for a row it placed in another specimen.
         .or_else(|| match r.specimen.as_deref() {
-            None => labs::match_name(&r.analyte_name, false).map(|(a, _)| a),
-            Some("urine") => labs::match_name(&r.analyte_name, true).map(|(a, _)| a).filter(|a| a.urine),
+            None => dict.match_name(&r.analyte_name, false).map(|(a, _)| a),
+            Some("urine") => dict.match_name(&r.analyte_name, true).map(|(a, _)| a).filter(|a| a.urine),
             Some(_) => None,
         });
     let (code_system, code) = match (analyte, r.loinc.as_deref().filter(|c| labs::loinc_is_valid(c))) {
-        (Some(a), _) => ("loinc", a.loinc.to_string()),
+        (Some(a), _) => (a.code_system(), a.code.clone()),
         (None, Some(code)) => {
             reasons.push(Reason::UnmappedAnalyte);
             ("loinc", code.to_string())
@@ -93,7 +96,7 @@ pub fn validate(r: &LabResult, ctx: &Context) -> Validated {
     };
 
     let printed_unit = r.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
-    let ucum = printed_unit.and_then(labs::normalize_unit);
+    let ucum = printed_unit.and_then(|u| dict.normalize_unit(u));
     let unit = ucum.map(str::to_string).or_else(|| printed_unit.map(str::to_string));
     let mut value_canonical = None;
     let mut unit_canonical = None;
@@ -111,7 +114,7 @@ pub fn validate(r: &LabResult, ctx: &Context) -> Validated {
             };
             match factor {
                 Some(factor) => {
-                    unit_canonical = Some(a.unit);
+                    unit_canonical = Some(a.unit.as_str());
                     value_canonical = r.value.map(|v| v * factor);
                 }
                 None => reasons.push(Reason::UnitMismatch),
@@ -119,7 +122,7 @@ pub fn validate(r: &LabResult, ctx: &Context) -> Validated {
             if r.value.is_none() && !censored(r.value_text.as_deref()) {
                 reasons.push(Reason::ValueUnreadable);
             }
-            if value_canonical.is_some_and(|v| v < a.plausible.0 || v > a.plausible.1) {
+            if value_canonical.zip(a.plausible).is_some_and(|(v, (low, high))| v < low || v > high) {
                 reasons.push(Reason::ImplausibleValue);
             }
         }
@@ -175,16 +178,19 @@ mod tests {
         }
     }
 
+    fn ctx() -> Context<'static> {
+        Context { dict: Dictionary::builtin(), threshold: 0.9, prints_flags: true, has_date: true }
+    }
+
     fn reasons(r: &LabResult) -> Vec<&'static str> {
-        let ctx = Context { threshold: 0.9, prints_flags: true, has_date: true };
-        validate(r, &ctx).reasons.iter().map(|r| r.as_str()).collect()
+        validate(r, &ctx()).reasons.iter().map(|r| r.as_str()).collect()
     }
 
     #[test]
     fn routes_suspicious_values_to_review() {
         let ok = result("LDL-C", 3.6, "mmol/L", (Some(0.0), Some(3.4)), Some("↑"), 1.0);
         assert!(reasons(&ok).is_empty());
-        let v = validate(&ok, &Context { threshold: 0.9, prints_flags: true, has_date: true });
+        let v = validate(&ok, &ctx());
         assert_eq!((v.code.as_str(), v.unit.as_deref()), ("13457-7", Some("mmol/L")));
 
         assert_eq!(reasons(&result("LDL-C", 3.6, "mmol/L", (Some(0.0), Some(3.4)), Some("↑"), 0.5)), ["low_confidence"]);
@@ -195,7 +201,7 @@ mod tests {
         assert_eq!(reasons(&result("Mystery index", 3.0, "mmol/L", (Some(0.0), Some(3.4)), None, 1.0)), ["unmapped_analyte"]);
         // mg/dL is a valid unit for LDL; the canonical value is converted.
         let mg = result("LDL Cholesterol", 139.0, "mg/dL", (None, Some(130.0)), Some("H"), 1.0);
-        let v = validate(&mg, &Context { threshold: 0.9, prints_flags: true, has_date: true });
+        let v = validate(&mg, &ctx());
         assert!(v.reasons.is_empty());
         assert!((v.value_canonical.unwrap() - 3.5945).abs() < 1e-3);
     }

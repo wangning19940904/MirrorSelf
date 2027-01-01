@@ -58,6 +58,12 @@ impl Home {
         self.root.join("vault")
     }
 
+    /// Where schema packs live: `*.toml` files that add lab analytes to the
+    /// built-in dictionary (`labs::packs`). Optional; read on every open.
+    pub fn schema_dir(&self) -> PathBuf {
+        self.root.join("schema")
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.config_path().exists() && self.key_path().exists()
     }

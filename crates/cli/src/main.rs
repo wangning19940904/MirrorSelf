@@ -17,6 +17,7 @@ use clap::{Parser, Subcommand};
 use mirrorself_core::config::Home;
 use mirrorself_core::error::{invalid, user_error, UserError};
 use mirrorself_core::config::OcrConfig;
+use mirrorself_core::labs::Dictionary;
 use mirrorself_core::models::{self, recorded::Recording};
 use mirrorself_core::ops::Edit;
 use mirrorself_core::query::{CompareQuery, LabQuery, Period, ReviewQuery, SearchQuery, SeriesQuery, TimelineQuery};
@@ -104,7 +105,8 @@ enum Command {
     },
     /// Lab results from checkup reports; --compare lines them up across reports
     Labs {
-        /// LOINC code (13457-7, LOINC:13457-7) or name (LDL-C, 低密度脂蛋白胆固醇)
+        /// LOINC code (13457-7, LOINC:13457-7), a schema pack's local: code, or a
+        /// name (LDL-C, 低密度脂蛋白胆固醇)
         #[arg(long)]
         analyte: Option<String>,
         #[arg(long)]
@@ -145,6 +147,8 @@ enum Command {
     Sql { sql: String },
     /// Metric codes and how much data each has
     Codes,
+    /// Schema packs loaded from <home>/schema/*.toml and the lab analytes they add
+    Schema,
     /// Recent agent and API access
     Audit {
         #[arg(long, default_value_t = 50)]
@@ -364,7 +368,8 @@ fn run(cli: Cli) -> Result<()> {
                     let target = path.with_file_name(format!("{file}.ocr.json"));
                     std::fs::write(&target, serde_json::to_string(&rec)? + "\n")?;
                 }
-                let x = provider.extract(&ocr, lang.map(Lang::as_str))?;
+                // No home is open here: the built-in dictionary, without schema packs.
+                let x = provider.extract(&ocr, lang.map(Lang::as_str), Dictionary::builtin())?;
                 done.push(json!({ "file": file, "pages": ocr.pages.len(), "extraction": x }));
             }
             out(json!({ "files": done }), render::pretty);
@@ -489,6 +494,36 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         Command::Entity { name } => out(q.entity(&name)?, render::pretty),
         Command::Sql { sql } => out(q.run_sql(&sql)?, render::sql),
         Command::Codes => out(q.codes()?, render::codes),
+        Command::Schema => {
+            let dict = app.dictionary();
+            let packs: Vec<Value> = dict
+                .packs()
+                .iter()
+                .map(|p| {
+                    let analytes: Vec<Value> = dict
+                        .analytes()
+                        .iter()
+                        .filter(|a| a.pack.as_deref() == Some(p.name.as_str()))
+                        .map(|a| {
+                            json!({
+                                "code": a.code, "display": a.display, "display_zh": a.display_zh,
+                                "aliases": a.aliases, "unit": (!a.qualitative).then_some(&a.unit),
+                                "other_units": a.alt_units.iter().map(|(u, _)| u).collect::<Vec<_>>(),
+                                "qualitative": a.qualitative,
+                            })
+                        })
+                        .collect();
+                    json!({ "name": p.name, "version": p.version, "sha256": p.sha256, "file": p.file, "analytes": analytes })
+                })
+                .collect();
+            let v = json!({
+                "dir": app.home().schema_dir().display().to_string(),
+                "built_in_analytes": dict.analytes().iter().filter(|a| a.pack.is_none()).count(),
+                "signature": dict.signature(),
+                "packs": packs,
+            });
+            out(v, render::schema);
+        }
         Command::Audit { limit } => out(q.audit(Some(limit))?, render::audit),
         Command::Raw(RawCmd::List) => out(app.raw_list()?, render::raw_list),
         Command::Raw(RawCmd::Get { id, out: path }) => {

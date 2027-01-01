@@ -1,0 +1,42 @@
+# The schema pack the zh-pack-2026 fixture is read with. Its analytes are
+# invented: no lab measures them and no built-in covers them, so the fixture
+# is a report only to a home that has this pack (the tests copy it into
+# <home>/schema/; the eval picks it up because it sits next to the spec).
+
+name = "fixture-invented"
+version = "1.0.0"
+description = "Invented analytes for the zh-pack-2026 test fixture"
+
+# Printed in ng/mL, stored in nmol/L as well: a unit with a factor.
+[[analyte]]
+code = "local:qingsong-factor"
+display = "Qingsong factor (invented)"
+display_zh = "青松因子"
+aliases = ["青松因子", "QSF"]
+unit = "nmol/L"
+other_units = { "ng/mL" = 2.5 }
+plausible = [1, 2000]
+
+# kU/L is not a unit the engine knows; the pack adds it.
+[[analyte]]
+code = "local:yunshan-peptide"
+display = "Yunshan peptide (invented)"
+display_zh = "云杉肽"
+aliases = ["云杉肽", "YSP"]
+unit = "kU/L"
+plausible = [0, 5000]
+
+# No plausibility limits: none are checked.
+[[analyte]]
+code = "local:jiangpan-enzyme"
+display = "Jiangpan enzyme (invented)"
+display_zh = "江畔酶"
+aliases = ["江畔酶", "JPE"]
+unit = "U/L"
+
+[[analyte]]
+code = "local:yuanshan-antibody"
+display = "Yuanshan antibody (invented)"
+display_zh = "远山抗体"
+aliases = ["远山抗体", "YSK"]
+qualitative = true

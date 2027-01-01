@@ -12,7 +12,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
-use crate::labs;
+use crate::labs::{self, Dictionary};
 use crate::time::{now_utc_precise, today_local};
 use crate::vault::{RawMeta, Vault};
 
@@ -101,7 +101,17 @@ fn parse_hlc(hlc: &str) -> Option<(u64, u32)> {
 }
 
 /// Records an op in the vault and the op log, then applies it.
-pub fn append(conn: &Connection, vault: &Vault, node: &str, actor: &str, op: &str, target: &str, payload: Value) -> Result<(String, Op)> {
+#[allow(clippy::too_many_arguments)]
+pub fn append(
+    conn: &Connection,
+    vault: &Vault,
+    dict: &Dictionary,
+    node: &str,
+    actor: &str,
+    op: &str,
+    target: &str,
+    payload: Value,
+) -> Result<(String, Op)> {
     let op = Op {
         hlc: next_hlc(conn, node)?,
         actor: actor.to_string(),
@@ -126,7 +136,7 @@ pub fn append(conn: &Connection, vault: &Vault, node: &str, actor: &str, op: &st
     let put = vault.put(&meta, &bytes)?;
     let tx = conn.unchecked_transaction()?;
     insert(&tx, &put.id, &op)?;
-    if !apply(&tx, &put.id, &op)? {
+    if !apply(&tx, dict, &put.id, &op)? {
         bail!("no lab result '{}' to apply {} to", op.target, op.op);
     }
     tx.commit()?;
@@ -163,7 +173,7 @@ fn locate(conn: &Connection, op: &Op) -> Result<Option<String>> {
 }
 
 /// Applies one op to the index. False when its target no longer exists.
-pub fn apply(conn: &Connection, op_id: &str, op: &Op) -> Result<bool> {
+pub fn apply(conn: &Connection, dict: &Dictionary, op_id: &str, op: &Op) -> Result<bool> {
     let Some(id) = locate(conn, op)? else { return Ok(false) };
     let decision = |d: &str, fields: Value| {
         conn.execute(
@@ -184,7 +194,7 @@ pub fn apply(conn: &Connection, op_id: &str, op: &Op) -> Result<bool> {
         }
         EDIT => {
             let edit: Edit = serde_json::from_value(op.payload["edit"].clone()).unwrap_or_default();
-            apply_edit(conn, &id, &edit)?;
+            apply_edit(conn, dict, &id, &edit)?;
             decision("edited", json!(edit.fields()))?;
         }
         _ => return Ok(false),
@@ -192,7 +202,7 @@ pub fn apply(conn: &Connection, op_id: &str, op: &Op) -> Result<bool> {
     Ok(true)
 }
 
-fn apply_edit(conn: &Connection, id: &str, e: &Edit) -> Result<()> {
+fn apply_edit(conn: &Connection, dict: &Dictionary, id: &str, e: &Edit) -> Result<()> {
     type Row = (String, String, Option<f64>, Option<String>, Option<String>, Option<f64>, Option<f64>, Option<String>, String);
     let row: Row = conn.query_row(
         "SELECT code_system, code, value_num, value_text, unit, ref_low, ref_high, flag, local_date
@@ -202,9 +212,8 @@ fn apply_edit(conn: &Connection, id: &str, e: &Edit) -> Result<()> {
     )?;
     let (mut system, mut code, mut value, mut text, mut unit, mut low, mut high, mut flag, mut date) = row;
     if let Some(l) = &e.loinc {
-        let a = labs::by_loinc(l);
-        system = "loinc".into();
-        code = a.map_or_else(|| l.clone(), |a| a.loinc.to_string());
+        code = dict.by_code(l).map_or_else(|| l.clone(), |a| a.code.clone());
+        system = labs::code_system(&code).into();
     }
     if e.value.is_some() {
         value = e.value;
@@ -217,7 +226,7 @@ fn apply_edit(conn: &Connection, id: &str, e: &Edit) -> Result<()> {
         }
     }
     if let Some(u) = &e.unit {
-        unit = (!u.is_empty()).then(|| labs::normalize_unit(u).map_or_else(|| u.clone(), str::to_string));
+        unit = (!u.is_empty()).then(|| dict.normalize_unit(u).map_or_else(|| u.clone(), str::to_string));
     }
     low = e.ref_low.or(low);
     high = e.ref_high.or(high);
@@ -227,7 +236,7 @@ fn apply_edit(conn: &Connection, id: &str, e: &Edit) -> Result<()> {
     if let Some(d) = &e.date {
         date = d.clone();
     }
-    let analyte = (system == "loinc").then(|| labs::by_loinc(&code)).flatten();
+    let analyte = dict.by_code(&code);
     let factor = analyte.zip(unit.as_deref()).and_then(|(a, u)| a.factor(u));
     let canonical = value.zip(factor).map(|(v, f)| v * f);
     conn.execute(
@@ -247,14 +256,14 @@ fn apply_edit(conn: &Connection, id: &str, e: &Edit) -> Result<()> {
             flag,
             date,
             canonical,
-            factor.and(analyte.map(|a| a.unit))
+            factor.and(analyte.map(|a| a.unit.as_str()))
         ],
     )?;
     Ok(())
 }
 
 /// Re-applies every op in clock order: the `ops.replay` stage.
-pub fn replay(conn: &Connection) -> Result<Value> {
+pub fn replay(conn: &Connection, dict: &Dictionary) -> Result<Value> {
     let ops: Vec<(String, Op)> = conn
         .prepare(&format!("SELECT id, hlc, actor, op, target, payload FROM ops_log WHERE {LAB_OPS} ORDER BY hlc, id"))?
         .query_map([], |r| {
@@ -274,7 +283,7 @@ pub fn replay(conn: &Connection) -> Result<Value> {
     let mut applied = 0u64;
     let mut orphaned = 0u64;
     for (id, op) in &ops {
-        if apply(conn, id, op)? {
+        if apply(conn, dict, id, op)? {
             applied += 1;
         } else {
             orphaned += 1;
@@ -283,13 +292,17 @@ pub fn replay(conn: &Connection) -> Result<Value> {
     Ok(json!({ "ops": ops.len(), "applied": applied, "orphaned": orphaned }))
 }
 
-/// Validates an edit before it becomes an op.
-pub fn check_edit(e: &Edit) -> Result<(), String> {
+/// Validates an edit before it becomes an op. A code is a LOINC code, or
+/// one the dictionary knows (a schema pack's `local:` code).
+pub fn check_edit(e: &Edit, dict: &Dictionary) -> Result<(), String> {
     if e.is_empty() {
         return Err("nothing to change: pass a value, unit, LOINC code, range, flag or date".into());
     }
     if let Some(l) = &e.loinc {
-        if !labs::loinc_is_valid(l) {
+        if l.starts_with(labs::LOCAL_PREFIX) && dict.by_code(l).is_none() {
+            return Err(format!("'{l}' is not a code any loaded schema pack defines"));
+        }
+        if !labs::loinc_is_valid(l) && dict.by_code(l).is_none() {
             return Err(format!("'{l}' is not a valid LOINC code (expected NNNNN-N with a correct check digit)"));
         }
     }

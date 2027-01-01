@@ -2,6 +2,7 @@
 
 use std::fs;
 use std::path::Path;
+use std::sync::{Arc, RwLock};
 
 use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension};
@@ -12,6 +13,7 @@ use crate::config::{Config, Home};
 use crate::crypto::{random_bytes, VaultKey};
 use crate::error::{conflict, invalid, not_found, UserError};
 use crate::importers::report;
+use crate::labs::Dictionary;
 use crate::models::{self, DocumentInput, ModelProvider, OcrDocument};
 use crate::ops::{self, Edit};
 use crate::pipeline::{self, ProcessReport};
@@ -100,6 +102,10 @@ pub struct App {
     conn: Connection,
     /// OCR and lab extraction for checkup reports (`[ocr]`).
     models: Box<dyn ModelProvider>,
+    /// The lab dictionary: built-in analytes plus `<home>/schema/*.toml`.
+    /// Shared and replaceable, because a server stays open while the user
+    /// edits a pack ([`App::process`] reads the packs again).
+    labs: RwLock<Arc<Dictionary>>,
 }
 
 impl App {
@@ -124,7 +130,7 @@ impl App {
         write_secret(&home.token_path(), &hex::encode(random_bytes::<32>()))?;
         Config::new(mode, &storage_uri).save(home)?;
         let vault = Vault::new(adapter, &key);
-        db::open(&home.index_path(), vault.subkeys())?;
+        db::open(&home.index_path(), vault.subkeys(), Dictionary::builtin())?;
         Ok(InitReport {
             home: home.root().display().to_string(),
             storage: storage_uri,
@@ -144,12 +150,16 @@ impl App {
             config.save(&home)?;
         }
         let models = models::from_config(&config.ocr)?;
+        // Schema packs are read here (and again before each `process`). One
+        // that does not validate stops the open, whatever the command: half
+        // a dictionary would file results under the wrong codes.
+        let labs = Dictionary::load(&home.schema_dir())?;
         let key_hex = fs::read_to_string(home.key_path())
             .with_context(|| format!("reading {}", home.key_path().display()))?;
         let key = VaultKey::from_hex(&key_hex)?;
         let vault = Vault::new(storage::open(&config.storage)?, &key);
-        let conn = db::open(&home.index_path(), vault.subkeys())?;
-        Ok(Self { home, config, vault, conn, models })
+        let conn = db::open(&home.index_path(), vault.subkeys(), &labs)?;
+        Ok(Self { home, config, vault, conn, models, labs: RwLock::new(Arc::new(labs)) })
     }
 
     /// Replaces the OCR and extraction provider chosen from the config (an
@@ -160,6 +170,30 @@ impl App {
 
     pub fn model_provider(&self) -> &dyn ModelProvider {
         self.models.as_ref()
+    }
+
+    /// The lab dictionary this home runs with: as loaded when it was
+    /// opened, or when it last processed.
+    pub fn dictionary(&self) -> Arc<Dictionary> {
+        self.labs.read().unwrap_or_else(|poisoned| poisoned.into_inner()).clone()
+    }
+
+    /// Reads the schema packs again and switches to them if they changed
+    /// since the home was opened. A command opens the home anew each time;
+    /// a server does not, and must not go on extracting with packs the user
+    /// has since edited (two processes with different packs would each undo
+    /// the other's extraction). A pack that no longer validates is an
+    /// error, and the dictionary in use stays.
+    fn refresh_dictionary(&self) -> Result<Arc<Dictionary>> {
+        let fresh = Dictionary::load(&self.home.schema_dir())?;
+        let current = self.dictionary();
+        if fresh.signature() == current.signature() {
+            return Ok(current);
+        }
+        fresh.seed(&self.conn)?;
+        let fresh = Arc::new(fresh);
+        *self.labs.write().unwrap_or_else(|poisoned| poisoned.into_inner()) = fresh.clone();
+        Ok(fresh)
     }
 
     pub fn home(&self) -> &Home {
@@ -179,7 +213,7 @@ impl App {
     }
 
     pub fn query(&self) -> QueryService<'_> {
-        QueryService::new(&self.conn)
+        QueryService::new(&self.conn).with_dictionary(self.dictionary())
     }
 
     pub fn api_token(&self) -> Result<String> {
@@ -289,8 +323,10 @@ impl App {
         })
     }
 
+    /// Runs the pipeline, with the schema packs as they are on disk now.
     pub fn process(&self, rebuild: bool) -> Result<ProcessReport> {
-        pipeline::process(&self.conn, &self.vault, &self.config, self.models.as_ref(), rebuild)
+        let labs = self.refresh_dictionary()?;
+        pipeline::process(&self.conn, &self.vault, &self.config, self.models.as_ref(), &labs, rebuild)
     }
 
     /// Runs the configured provider's OCR on a file without importing it
@@ -322,13 +358,13 @@ impl App {
         let (op, payload) = match decision {
             Decision::Confirm => (ops::CONFIRM, json!({ "match": matcher })),
             Decision::Edit(edit) => {
-                ops::check_edit(&edit).map_err(invalid)?;
+                ops::check_edit(&edit, &self.dictionary()).map_err(invalid)?;
                 (ops::EDIT, json!({ "match": matcher, "edit": edit }))
             }
             Decision::Reject { reason } => (ops::REJECT, json!({ "match": matcher, "reason": reason })),
         };
         let node = self.config.node_id.as_deref().unwrap_or("local");
-        let (op_id, _) = ops::append(&self.conn, &self.vault, node, actor, op, id, payload)?;
+        let (op_id, _) = ops::append(&self.conn, &self.vault, &self.dictionary(), node, actor, op, id, payload)?;
         let mut item = self.query().review_item(id)?;
         item["op_id"] = json!(op_id);
         Ok(item)

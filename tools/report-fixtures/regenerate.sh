@@ -4,6 +4,12 @@
 #
 #   tools/report-fixtures/regenerate.sh            # acceptance + eval sets
 #   tools/report-fixtures/regenerate.sh acceptance # one set
+#   SPEC=zh-pack-2026 tools/report-fixtures/regenerate.sh acceptance  # one spec
+#
+# Recordings follow the OCR of the macOS that made them. When you add or
+# change one spec, regenerate that spec alone and leave the others' as they
+# are. A spec's schema pack (<id>.schema.toml, if it has one) is not
+# generated and is left in place.
 #
 # fixtures/reports/acceptance keeps the rendered files (the tests import
 # them); fixtures/reports/eval keeps only the specs and the recorded OCR
@@ -27,6 +33,7 @@ for set in $sets; do
   for spec in "$dir"/*.json; do
     case "$spec" in *.ocr.json) continue ;; esac
     id=$(basename "$spec" .json)
+    [ -z "${SPEC:-}" ] || [ "$id" = "$SPEC" ] || continue
     lang=$(sed -n 's/^  "language": "\(..\)",$/\1/p' "$spec")
     rm -f "$dir/$id".pdf "$dir/$id".scan.pdf "$dir/$id".photo-p*.jpg "$dir/$id".screenshot-p*.jpg "$dir/$id".*.ocr.json
     "$tmp/render" "$spec"

@@ -8,31 +8,94 @@
 //! in `also` and resolve to the same analyte. Bounds are wide physiological
 //! limits for catching extraction errors, not reference ranges: flags always
 //! come from the report's own printed range (§7 health guardrails).
+//!
+//! Every lookup goes through a [`Dictionary`]: the built-in analytes plus
+//! whatever the user's schema packs add ([`packs`], `<home>/schema/*.toml`).
+//! A pack is data. It can add analytes and units; it cannot change or
+//! replace a built-in, and nothing in it is ever executed.
+
+pub mod packs;
 
 use std::collections::HashMap;
-use std::sync::OnceLock;
+use std::path::Path;
+use std::sync::{Arc, OnceLock};
 
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use serde::Serialize;
 
-#[derive(Debug)]
+use crate::crypto::sha256_hex;
+use crate::error::invalid;
+
+pub use packs::Pack;
+
+/// Prefix of the code of an analyte that has no LOINC code.
+pub const LOCAL_PREFIX: &str = "local:";
+
+/// `observations.code_system` for a lab code: `local` or `loinc`.
+pub fn code_system(code: &str) -> &'static str {
+    if code.starts_with(LOCAL_PREFIX) {
+        "local"
+    } else {
+        "loinc"
+    }
+}
+
+#[derive(Debug, Clone, PartialEq)]
 pub struct Analyte {
-    pub loinc: &'static str,
-    /// Other LOINC codes that mean the same analyte (e.g. the mmol/L variant).
-    pub also: &'static [&'static str],
-    pub display: &'static str,
-    pub display_zh: &'static str,
+    /// A LOINC code, or `local:<slug>` for an analyte a schema pack defines
+    /// without one.
+    pub code: String,
+    /// Other codes that mean the same analyte (e.g. the mmol/L variant).
+    pub also: Vec<String>,
+    pub display: String,
+    pub display_zh: Option<String>,
     /// Printed names and abbreviations, zh and en.
-    pub aliases: &'static [&'static str],
-    /// Canonical UCUM unit; empty for qualitative results.
-    pub unit: &'static str,
+    pub aliases: Vec<String>,
+    /// Canonical unit (UCUM for the built-ins); empty for qualitative results.
+    pub unit: String,
     /// Other accepted units and the factor that converts them to `unit`.
-    pub alt_units: &'static [(&'static str, f64)],
-    /// Wide plausibility bounds in the canonical unit.
-    pub plausible: (f64, f64),
+    pub alt_units: Vec<(String, f64)>,
+    /// Wide plausibility bounds in the canonical unit. A pack may leave them
+    /// out; then no value is implausible.
+    pub plausible: Option<(f64, f64)>,
     pub qualitative: bool,
     /// Matched only in a urinalysis section (or with an explicit 尿/urine prefix).
     pub urine: bool,
+    /// The schema pack that defines the analyte; `None` for a built-in.
+    pub pack: Option<String>,
+}
+
+/// A built-in analyte as the table below spells it.
+struct Builtin {
+    loinc: &'static str,
+    also: &'static [&'static str],
+    display: &'static str,
+    display_zh: &'static str,
+    aliases: &'static [&'static str],
+    unit: &'static str,
+    alt_units: &'static [(&'static str, f64)],
+    plausible: (f64, f64),
+    qualitative: bool,
+    urine: bool,
+}
+
+impl Builtin {
+    fn analyte(&self) -> Analyte {
+        Analyte {
+            code: self.loinc.to_string(),
+            also: self.also.iter().map(|c| c.to_string()).collect(),
+            display: self.display.to_string(),
+            display_zh: Some(self.display_zh.to_string()),
+            aliases: self.aliases.iter().map(|a| a.to_string()).collect(),
+            unit: self.unit.to_string(),
+            alt_units: self.alt_units.iter().map(|(u, f)| (u.to_string(), *f)).collect(),
+            plausible: (!self.qualitative).then_some(self.plausible),
+            qualitative: self.qualitative,
+            urine: self.urine,
+            pack: None,
+        }
+    }
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -45,12 +108,12 @@ const fn a(
     unit: &'static str,
     alt_units: &'static [(&'static str, f64)],
     plausible: (f64, f64),
-) -> Analyte {
-    Analyte { loinc, also, display, display_zh, aliases, unit, alt_units, plausible, qualitative: false, urine: false }
+) -> Builtin {
+    Builtin { loinc, also, display, display_zh, aliases, unit, alt_units, plausible, qualitative: false, urine: false }
 }
 
-const fn urine_qualitative(loinc: &'static str, display: &'static str, display_zh: &'static str, aliases: &'static [&'static str]) -> Analyte {
-    Analyte {
+const fn urine_qualitative(loinc: &'static str, display: &'static str, display_zh: &'static str, aliases: &'static [&'static str]) -> Builtin {
+    Builtin {
         loinc,
         also: &[],
         display,
@@ -69,7 +132,8 @@ const MG_DL_CHOL: f64 = 1.0 / 38.67;
 /// The unit of a ratio: reports print none, or a dash.
 pub const RATIO: &str = "{ratio}";
 
-pub const ANALYTES: &[Analyte] = &[
+/// The built-in analytes. Read them through [`Dictionary::builtin`].
+const BUILTIN: &[Builtin] = &[
     // Complete blood count.
     a("6690-2", &[], "Leukocytes (WBC)", "白细胞计数", &["白细胞计数", "白细胞", "WBC", "White blood cell count", "White blood cells", "Leukocytes", "WBC count"],
       "10*9/L", &[("10*3/uL", 1.0)], (0.1, 100.0)),
@@ -203,8 +267,8 @@ pub fn is_qualitative_text(s: &str) -> bool {
 
 impl Analyte {
     /// All units this analyte may be printed in, canonical first.
-    pub fn units(&self) -> impl Iterator<Item = &'static str> + '_ {
-        std::iter::once(self.unit).chain(self.alt_units.iter().map(|(u, _)| *u))
+    pub fn units(&self) -> impl Iterator<Item = &str> + '_ {
+        std::iter::once(self.unit.as_str()).chain(self.alt_units.iter().map(|(u, _)| u.as_str()))
     }
 
     /// True for a ratio, which reports print without a unit.
@@ -217,17 +281,226 @@ impl Analyte {
         if unit == self.unit {
             return Some(1.0);
         }
-        self.alt_units.iter().find(|(u, _)| *u == unit).map(|(_, f)| *f)
+        self.alt_units.iter().find(|(u, _)| u == unit).map(|(_, f)| *f)
     }
 
-    pub fn codes(&self) -> impl Iterator<Item = &'static str> + '_ {
-        std::iter::once(self.loinc).chain(self.also.iter().copied())
+    pub fn codes(&self) -> impl Iterator<Item = &str> + '_ {
+        std::iter::once(self.code.as_str()).chain(self.also.iter().map(String::as_str))
+    }
+
+    /// `loinc` or `local`.
+    pub fn code_system(&self) -> &'static str {
+        code_system(&self.code)
+    }
+
+    /// Every name the analyte is matched by: its aliases and display names.
+    pub fn names(&self) -> impl Iterator<Item = &str> + '_ {
+        self.aliases.iter().map(String::as_str).chain([self.display.as_str()]).chain(self.display_zh.as_deref())
+    }
+
+    /// `the built-in analyte 1558-6 (Fasting glucose)`, for messages.
+    fn described(&self) -> String {
+        match &self.pack {
+            None => format!("the built-in analyte {} ({})", self.code, self.display),
+            Some(pack) => format!("analyte {} ({}) of pack '{pack}'", self.code, self.display),
+        }
     }
 }
 
-pub fn by_loinc(code: &str) -> Option<&'static Analyte> {
-    let code = code.trim();
-    ANALYTES.iter().find(|a| a.codes().any(|c| c == code))
+/// A schema pack that was loaded: what identifies it and its content.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct PackInfo {
+    pub name: String,
+    pub version: String,
+    /// SHA-256 (hex) of the pack file's bytes.
+    pub sha256: String,
+    /// Where it was read from. Not part of what a document records: the
+    /// same pack in another home is the same pack.
+    #[serde(skip)]
+    pub file: String,
+    #[serde(skip)]
+    pub analytes: usize,
+}
+
+/// The lab dictionary: the built-in analytes plus the loaded schema packs.
+/// Names, codes and units are looked up here and nowhere else.
+#[derive(Debug, Clone)]
+pub struct Dictionary {
+    analytes: Vec<Analyte>,
+    /// Every code (an analyte's own and its `also` codes) → analyte.
+    codes: HashMap<String, usize>,
+    /// [`name_key`] of every name → the analytes printed under it.
+    names: HashMap<String, Vec<usize>>,
+    /// Units the packs add to the built-in table: [`unit_key`] → spelling.
+    units: HashMap<String, String>,
+    packs: Vec<PackInfo>,
+}
+
+/// Longest unit a pack may define, in characters.
+const MAX_UNIT: usize = 24;
+
+impl Dictionary {
+    /// The built-in analytes alone: what a home without packs uses.
+    pub fn builtin() -> &'static Dictionary {
+        Self::builtin_arc()
+    }
+
+    /// [`Dictionary::builtin`] for a holder that shares its dictionary.
+    pub fn shared_builtin() -> Arc<Dictionary> {
+        Self::builtin_arc().clone()
+    }
+
+    fn builtin_arc() -> &'static Arc<Dictionary> {
+        static BUILT_IN: OnceLock<Arc<Dictionary>> = OnceLock::new();
+        BUILT_IN.get_or_init(|| {
+            let mut d = Dictionary { analytes: Vec::new(), codes: HashMap::new(), names: HashMap::new(), units: HashMap::new(), packs: Vec::new() };
+            for b in BUILTIN {
+                d.insert(b.analyte());
+            }
+            Arc::new(d)
+        })
+    }
+
+    /// The built-ins plus every pack in `dir` (`*.toml`; a missing directory
+    /// is no packs). A pack that does not parse or validate is an error that
+    /// names the file and the entry.
+    pub fn load(dir: &Path) -> Result<Dictionary> {
+        Self::with_packs(packs::read_dir(dir)?)
+    }
+
+    /// The built-ins plus `packs`. Packs are applied in name order, so the
+    /// result does not depend on what their files are called.
+    pub fn with_packs(mut packs: Vec<Pack>) -> Result<Dictionary> {
+        let mut d = Self::builtin().clone();
+        packs.sort_by(|a, b| a.info.name.cmp(&b.info.name));
+        for pair in packs.windows(2) {
+            if pair[0].info.name == pair[1].info.name {
+                return Err(invalid(format!(
+                    "schema pack {}: the pack name '{}' is already used by {}",
+                    pair[1].info.file, pair[1].info.name, pair[0].info.file
+                )));
+            }
+        }
+        for pack in packs {
+            for (i, analyte) in pack.analytes.into_iter().enumerate() {
+                let label = format!("analyte {} ({})", i + 1, analyte.code);
+                d.add(analyte).map_err(|problem| invalid(format!("schema pack {}: {label}: {problem}", pack.info.file)))?;
+            }
+            d.packs.push(pack.info);
+        }
+        Ok(d)
+    }
+
+    pub fn analytes(&self) -> &[Analyte] {
+        &self.analytes
+    }
+
+    /// The loaded packs, in name order.
+    pub fn packs(&self) -> &[PackInfo] {
+        &self.packs
+    }
+
+    /// A short, stable name for the set of loaded packs (`packs.3f2a9c1d5e6b`),
+    /// or `None` without packs. It changes when a pack is added, removed or
+    /// edited, and is what makes extraction run again then.
+    pub fn signature(&self) -> Option<String> {
+        if self.packs.is_empty() {
+            return None;
+        }
+        let mut text = String::new();
+        for p in &self.packs {
+            text.push_str(&format!("{}\0{}\0{}\n", p.name, p.version, p.sha256));
+        }
+        Some(format!("packs.{}", &sha256_hex(text.as_bytes())[..12]))
+    }
+
+    fn insert(&mut self, analyte: Analyte) {
+        let i = self.analytes.len();
+        for code in analyte.codes() {
+            self.codes.insert(code.to_string(), i);
+        }
+        for name in analyte.names() {
+            let entry = self.names.entry(name_key(name)).or_default();
+            if !entry.contains(&i) {
+                entry.push(i);
+            }
+        }
+        self.analytes.push(analyte);
+    }
+
+    /// Adds a pack's analyte after checking it against everything already
+    /// here. A clash with a built-in or another pack is an error, never an
+    /// override. Returns what is wrong, for the caller to put a file name on.
+    fn add(&mut self, mut analyte: Analyte) -> Result<(), String> {
+        if !analyte.qualitative {
+            analyte.unit = self.pack_unit(&analyte.unit)?;
+            let mut seen = vec![analyte.unit.clone()];
+            for (unit, factor) in &mut analyte.alt_units {
+                if !(factor.is_finite() && *factor > 0.0) {
+                    return Err(format!("the factor for '{unit}' must be a positive number, not {factor}"));
+                }
+                *unit = self.pack_unit(unit)?;
+                if seen.contains(unit) {
+                    return Err(format!("unit '{unit}' is listed twice"));
+                }
+                seen.push(unit.clone());
+            }
+        }
+        let mut own: Vec<&str> = Vec::new();
+        for code in analyte.codes() {
+            if let Some(other) = self.by_code(code) {
+                return Err(format!("code {code} is already {}", other.described()));
+            }
+            if own.contains(&code) {
+                return Err(format!("code {code} is listed twice"));
+            }
+            own.push(code);
+        }
+        for name in analyte.names() {
+            let same_specimen = |i: &&usize| self.analytes[**i].urine == analyte.urine;
+            if let Some(other) = self.names.get(&name_key(name)).and_then(|found| found.iter().find(same_specimen)) {
+                return Err(format!("the name '{name}' already means {}", self.analytes[*other].described()));
+            }
+        }
+        self.insert(analyte);
+        Ok(())
+    }
+
+    /// A unit as a pack writes it, in the spelling stored with results: the
+    /// UCUM form of a unit the engine knows, otherwise the pack's own
+    /// spelling, which the dictionary then also reads from reports.
+    fn pack_unit(&mut self, written: &str) -> Result<String, String> {
+        let w = written.trim();
+        if let Some(known) = builtin_unit(&unit_key(w)) {
+            return Ok(known.to_string());
+        }
+        let key = unit_key(w);
+        let readable = !w.is_empty()
+            && w.chars().count() <= MAX_UNIT
+            && !w.chars().any(|c| c.is_whitespace() || c.is_control())
+            && w.chars().any(|c| c.is_alphabetic() || c == '%')
+            && !key.is_empty();
+        if !readable {
+            return Err(format!("'{written}' cannot be a unit: use 1 to {MAX_UNIT} characters without spaces, with at least one letter or %"));
+        }
+        // A unit must not read as something else a row can hold.
+        if parse_number(w).is_some() || is_qualitative_text(w) || is_flag(w) || parse_range(w).is_some() {
+            return Err(format!("'{written}' cannot be a unit: it reads as a value, a flag or a range"));
+        }
+        match self.units.get(&key) {
+            Some(spelling) if spelling == w => {}
+            Some(spelling) => return Err(format!("unit '{w}' is written '{spelling}' by an earlier entry; use one spelling")),
+            None => {
+                self.units.insert(key, w.to_string());
+            }
+        }
+        Ok(w.to_string())
+    }
+
+    /// The analyte a code means: its own code or one of its `also` codes.
+    pub fn by_code(&self, code: &str) -> Option<&Analyte> {
+        self.codes.get(code.trim()).map(|i| &self.analytes[*i])
+    }
 }
 
 /// LOINC codes carry a mod-10 (Luhn) check digit: `13457-7`.
@@ -285,22 +558,6 @@ pub fn name_key(s: &str) -> String {
         .collect()
 }
 
-fn alias_index() -> &'static HashMap<String, Vec<&'static Analyte>> {
-    static INDEX: OnceLock<HashMap<String, Vec<&'static Analyte>>> = OnceLock::new();
-    INDEX.get_or_init(|| {
-        let mut m: HashMap<String, Vec<&'static Analyte>> = HashMap::new();
-        for an in ANALYTES {
-            for alias in an.aliases.iter().chain([&an.display, &an.display_zh]) {
-                let entry = m.entry(name_key(alias)).or_default();
-                if !entry.iter().any(|x| std::ptr::eq(*x, an)) {
-                    entry.push(an);
-                }
-            }
-        }
-        m
-    })
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NameMatch {
     /// The printed name (or its abbreviation) is a known alias.
@@ -309,59 +566,117 @@ pub enum NameMatch {
     Fuzzy,
 }
 
-fn lookup(key: &str, urine: bool) -> Option<&'static Analyte> {
-    let found = alias_index().get(key)?;
-    found.iter().find(|a| a.urine == urine).or(found.first()).copied()
-}
-
-/// Maps a printed analyte name to an analyte. `urine` is true inside a
-/// urinalysis section, where `葡萄糖 GLU` means urine glucose.
-pub fn match_name(printed: &str, urine: bool) -> Option<(&'static Analyte, NameMatch)> {
-    let folded = fold(printed);
-    let (outside, inside) = split_parens(&folded);
-    let mut keys = vec![name_key(&folded), name_key(&outside)];
-    keys.extend(inside.iter().map(|s| name_key(s)));
-    keys.retain(|k| !k.is_empty());
-
-    if urine {
-        for k in &keys {
-            for prefix in ["尿", "urine"] {
-                if let Some(a) = lookup(&format!("{prefix}{k}"), true) {
-                    return Some((a, NameMatch::Exact));
-                }
-            }
-        }
+impl Dictionary {
+    fn lookup(&self, key: &str, urine: bool) -> Option<&Analyte> {
+        let found = self.names.get(key)?;
+        found.iter().find(|i| self.analytes[**i].urine == urine).or(found.first()).map(|i| &self.analytes[*i])
     }
-    for k in &keys {
-        if let Some(a) = lookup(k, urine) {
-            if a.urine && !urine && !k.starts_with('尿') && !k.starts_with("urine") {
-                continue;
-            }
-            return Some((a, NameMatch::Exact));
-        }
-    }
-    // One edit away from exactly one alias: an OCR slip in a long name.
-    for k in keys.iter().take(2) {
-        if !fuzzy_candidate(k) {
-            continue;
-        }
-        let first = k.chars().next();
-        let short = k.chars().count() == 4;
-        let mut best: Vec<&'static Analyte> = Vec::new();
-        for (alias, analytes) in alias_index() {
-            if alias.chars().count() >= 4 && (!short || alias.chars().next() == first) && edit_distance_at_most_one(k, alias) {
-                for a in analytes {
-                    if !best.iter().any(|b| std::ptr::eq(*b, *a)) {
-                        best.push(a);
+
+    /// Maps a printed analyte name to an analyte. `urine` is true inside a
+    /// urinalysis section, where `葡萄糖 GLU` means urine glucose.
+    pub fn match_name(&self, printed: &str, urine: bool) -> Option<(&Analyte, NameMatch)> {
+        let folded = fold(printed);
+        let (outside, inside) = split_parens(&folded);
+        let mut keys = vec![name_key(&folded), name_key(&outside)];
+        keys.extend(inside.iter().map(|s| name_key(s)));
+        keys.retain(|k| !k.is_empty());
+
+        if urine {
+            for k in &keys {
+                for prefix in ["尿", "urine"] {
+                    if let Some(a) = self.lookup(&format!("{prefix}{k}"), true) {
+                        return Some((a, NameMatch::Exact));
                     }
                 }
             }
         }
-        if best.len() == 1 && (urine || !best[0].urine) {
-            return Some((best[0], NameMatch::Fuzzy));
+        for k in &keys {
+            if let Some(a) = self.lookup(k, urine) {
+                if a.urine && !urine && !k.starts_with('尿') && !k.starts_with("urine") {
+                    continue;
+                }
+                return Some((a, NameMatch::Exact));
+            }
         }
+        // One edit away from exactly one alias: an OCR slip in a long name.
+        for k in keys.iter().take(2) {
+            if !fuzzy_candidate(k) {
+                continue;
+            }
+            let first = k.chars().next();
+            let short = k.chars().count() == 4;
+            let mut best: Vec<usize> = Vec::new();
+            for (alias, analytes) in &self.names {
+                if alias.chars().count() >= 4 && (!short || alias.chars().next() == first) && edit_distance_at_most_one(k, alias) {
+                    for i in analytes {
+                        if !best.contains(i) {
+                            best.push(*i);
+                        }
+                    }
+                }
+            }
+            if best.len() == 1 && (urine || !self.analytes[best[0]].urine) {
+                return Some((&self.analytes[best[0]], NameMatch::Fuzzy));
+            }
+        }
+        None
     }
-    None
+
+    /// Resolves `LOINC:13457-7`, `13457-7`, a pack's `local:` code, `LDL-C`
+    /// or `低密度脂蛋白胆固醇`.
+    pub fn resolve(&self, input: &str) -> Option<&Analyte> {
+        let t = input.trim();
+        let code = t.strip_prefix("LOINC:").or_else(|| t.strip_prefix("loinc:")).unwrap_or(t);
+        self.by_code(code)
+            .or_else(|| self.match_name(t, false).map(|(a, _)| a))
+            .or_else(|| self.match_name(t, true).map(|(a, _)| a))
+    }
+
+    /// A printed unit in the spelling results are stored with: UCUM for the
+    /// units the engine knows, tolerating the usual print and OCR variants
+    /// (`×10⁹/L`, `x109/L`, `μmol/L`, `mmoI/L`), or a pack's own spelling
+    /// for a unit it added. `None` when unrecognized.
+    pub fn normalize_unit(&self, printed: &str) -> Option<&str> {
+        let key = unit_key(printed);
+        builtin_unit(&key).or_else(|| self.units.get(&key).map(String::as_str))
+    }
+
+    /// A value printed with its unit and no space, as phone apps do:
+    /// `3.86mmol/l` → (3.86, `mmol/l`). `None` unless what follows the number is
+    /// a known unit, so `109/L` (10⁹/L without its superscript) stays a unit.
+    pub fn split_number_unit(&self, s: &str) -> Option<(f64, String)> {
+        let t = fold(s);
+        let t = t.trim();
+        let end = t.char_indices().find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | ','))).map(|(i, _)| i)?;
+        let (number, unit) = (&t[..end], t[end..].trim());
+        let value = parse_number(number)?;
+        self.normalize_unit(unit)?;
+        Some((value, unit.to_string()))
+    }
+
+    /// Keeps the lab rows of the `codes` table in step with the dictionary:
+    /// every analyte is there, and one a removed pack defined is not.
+    pub fn seed(&self, conn: &Connection) -> Result<()> {
+        let tx = conn.unchecked_transaction()?;
+        {
+            let mut stmt = tx.prepare(
+                "INSERT INTO codes (code, code_system, display, display_zh, category_id, unit, aggregation, minmax, notable)
+                 VALUES (?1, ?2, ?3, ?4, 'labs', ?5, 'mean', 0, 0)
+                 ON CONFLICT(code) DO UPDATE SET code_system = excluded.code_system, display = excluded.display,
+                   display_zh = excluded.display_zh, category_id = 'labs', unit = excluded.unit",
+            )?;
+            for an in &self.analytes {
+                stmt.execute(params![an.code, an.code_system(), an.display, an.display_zh, an.unit])?;
+            }
+        }
+        let known: Vec<&str> = self.analytes.iter().map(|a| a.code.as_str()).collect();
+        tx.execute(
+            "DELETE FROM codes WHERE category_id = 'labs' AND code NOT IN (SELECT value FROM json_each(?1))",
+            [serde_json::to_string(&known)?],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
 }
 
 /// Whether a name key is long enough to be matched one edit away. In an
@@ -440,12 +755,13 @@ fn edit_distance_at_most_one(a: &str, b: &str) -> bool {
     edits + (a.len() - i) + (b.len() - j) <= 1
 }
 
-/// A printed unit in UCUM, tolerating the usual print and OCR variants
-/// (`×10⁹/L`, `x109/L`, `μmol/L`, `mmoI/L`). `None` when unrecognized.
-pub fn normalize_unit(printed: &str) -> Option<&'static str> {
+/// The matching key of a printed unit: folded, lowercase, without spaces,
+/// with the usual print and OCR variants undone (`×10⁹/L`, `x109/L`,
+/// `μmol/L`, `mmoI/L`).
+fn unit_key(printed: &str) -> String {
     // `UL` is how OCR reads `U/L`; checked before lowercasing, since `uL` is a volume.
     if fold(printed).trim() == "UL" {
-        return Some("U/L");
+        return "u/l".into();
     }
     let mut k: String = fold(printed)
         .chars()
@@ -491,7 +807,12 @@ pub fn normalize_unit(printed: &str) -> Option<&'static str> {
             k = to.to_string();
         }
     }
-    Some(match k.as_str() {
+    k
+}
+
+/// The UCUM unit the engine knows under a [`unit_key`].
+fn builtin_unit(key: &str) -> Option<&'static str> {
+    Some(match key {
         "mmol/l" => "mmol/L",
         "umol/l" => "umol/L",
         "nmol/l" => "nmol/L",
@@ -540,19 +861,6 @@ pub fn parse_number(s: &str) -> Option<f64> {
         return None;
     }
     t.parse::<f64>().ok().filter(|v| v.is_finite())
-}
-
-/// A value printed with its unit and no space, as phone apps do:
-/// `3.86mmol/l` → (3.86, `mmol/l`). `None` unless what follows the number is
-/// a known unit, so `109/L` (10⁹/L without its superscript) stays a unit.
-pub fn split_number_unit(s: &str) -> Option<(f64, String)> {
-    let t = fold(s);
-    let t = t.trim();
-    let end = t.char_indices().find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | ','))).map(|(i, _)| i)?;
-    let (number, unit) = (&t[..end], t[end..].trim());
-    let value = parse_number(number)?;
-    normalize_unit(unit)?;
-    Some((value, unit.to_string()))
 }
 
 /// A reference range as printed.
@@ -635,53 +943,47 @@ pub fn against_range(value: f64, low: Option<f64>, high: Option<f64>) -> Option<
     }
 }
 
-/// Resolves `LOINC:13457-7`, `13457-7`, `LDL-C` or `低密度脂蛋白胆固醇`.
-pub fn resolve(input: &str) -> Option<&'static Analyte> {
-    let t = input.trim();
-    let code = t
-        .strip_prefix("LOINC:")
-        .or_else(|| t.strip_prefix("loinc:"))
-        .unwrap_or(t);
-    by_loinc(code).or_else(|| match_name(t, false).map(|(a, _)| a)).or_else(|| match_name(t, true).map(|(a, _)| a))
-}
-
-/// Keeps the `codes` table in step with [`ANALYTES`].
-pub fn seed(conn: &Connection) -> Result<()> {
-    let tx = conn.unchecked_transaction()?;
-    {
-        let mut stmt = tx.prepare(
-            "INSERT INTO codes (code, code_system, display, display_zh, category_id, unit, aggregation, minmax, notable)
-             VALUES (?1, 'loinc', ?2, ?3, 'labs', ?4, 'mean', 0, 0)
-             ON CONFLICT(code) DO UPDATE SET code_system = 'loinc', display = excluded.display,
-               display_zh = excluded.display_zh, category_id = 'labs', unit = excluded.unit",
-        )?;
-        for an in ANALYTES {
-            stmt.execute(params![an.loinc, an.display, an.display_zh, an.unit])?;
-        }
-    }
-    tx.commit()?;
-    Ok(())
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    fn normalize_unit(printed: &str) -> Option<&'static str> {
+        Dictionary::builtin().normalize_unit(printed)
+    }
+
     #[test]
     fn every_code_has_a_valid_check_digit() {
-        for an in ANALYTES {
+        for an in Dictionary::builtin().analytes() {
             for code in an.codes() {
                 assert!(loinc_is_valid(code), "{code} ({})", an.display);
             }
-            assert!(an.qualitative || normalize_unit(an.unit) == Some(an.unit), "{}", an.unit);
+            assert!(an.qualitative || normalize_unit(&an.unit) == Some(an.unit.as_str()), "{}", an.unit);
         }
         assert!(!loinc_is_valid("13457-8"));
         assert!(!loinc_is_valid("abc"));
     }
 
+    /// The built-in table passes the checks a schema pack is held to: the
+    /// same code that refuses a bad pack accepts every built-in entry.
+    #[test]
+    fn the_built_ins_pass_the_checks_packs_are_held_to() {
+        let mut d = Dictionary { analytes: Vec::new(), codes: HashMap::new(), names: HashMap::new(), units: HashMap::new(), packs: Vec::new() };
+        for b in BUILTIN {
+            let analyte = b.analyte();
+            for code in analyte.codes() {
+                packs::check_code(code).unwrap();
+            }
+            d.add(analyte).unwrap_or_else(|problem| panic!("{}: {problem}", b.loinc));
+        }
+        assert!(d.units.is_empty(), "every built-in unit is in the engine's own table: {:?}", d.units);
+        assert_eq!(d.analytes, Dictionary::builtin().analytes);
+        assert_eq!(BUILTIN.len(), 54);
+    }
+
     #[test]
     fn printed_names_map_to_analytes() {
-        let code = |s: &str, urine| match_name(s, urine).map(|(a, m)| (a.loinc, m));
+        let d = Dictionary::builtin();
+        let code = |s: &str, urine| d.match_name(s, urine).map(|(a, m)| (a.code.as_str(), m));
         assert_eq!(code("低密度脂蛋白胆固醇(LDL-C)", false), Some(("13457-7", NameMatch::Exact)));
         assert_eq!(code("LDL Cholesterol", false), Some(("13457-7", NameMatch::Exact)));
         assert_eq!(code("Y-谷氮酰转移酶（GGT）", false), Some(("2324-2", NameMatch::Exact)));
@@ -702,7 +1004,7 @@ mod tests {
         assert_eq!(code("NEUT#", false), Some(("751-8", NameMatch::Exact)));
         assert_eq!(code("NEUT%", false), Some(("770-8", NameMatch::Exact)));
         assert_eq!(code("白蛋白/球蛋白比值", false), Some(("1759-0", NameMatch::Exact)));
-        assert_eq!(resolve("LOINC:22748-8").unwrap().loinc, "13457-7");
+        assert_eq!(d.resolve("LOINC:22748-8").unwrap().code, "13457-7");
     }
 
     #[test]
@@ -737,9 +1039,9 @@ mod tests {
         assert_eq!(parse_range("1.20-2.40-").map(|r| (r.low, r.high, r.text)), Some((Some(1.2), Some(2.4), "1.20-2.40".into())));
         assert!(parse_range("(阴性（-）)").is_some_and(|r| r.low.is_none() && r.text == "阴性(-)"));
         assert_eq!(flag_direction("(H)"), Some(Direction::High));
-        assert_eq!(split_number_unit("3.86mmol/l"), Some((3.86, "mmol/l".into())));
-        assert_eq!(split_number_unit("21.6U/L"), Some((21.6, "U/L".into())));
-        assert_eq!(split_number_unit("109/L"), None);
+        assert_eq!(Dictionary::builtin().split_number_unit("3.86mmol/l"), Some((3.86, "mmol/l".into())));
+        assert_eq!(Dictionary::builtin().split_number_unit("21.6U/L"), Some((21.6, "U/L".into())));
+        assert_eq!(Dictionary::builtin().split_number_unit("109/L"), None);
         assert_eq!(normalize_unit("pg/mL"), Some("pg/mL"));
         assert_eq!(flag_direction("↑"), Some(Direction::High));
         assert_eq!(against_range(3.6, Some(0.0), Some(3.4)), Some(Direction::High));

@@ -19,6 +19,8 @@ pub struct Column {
 /// What a row should extract to.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Truth {
+    /// The analyte's code: LOINC, or the `local:` code of the schema pack
+    /// that sits next to the spec. Empty for a row no dictionary maps.
     pub loinc: String,
     pub value: Option<f64>,
     pub value_text: Option<String>,
@@ -484,9 +486,10 @@ mod tests {
             for v in spec.variants() {
                 for (_, row) in spec.expected(&v) {
                     let t = &row.truth;
-                    assert!(crate::labs::by_loinc(&t.loinc).is_some(), "{}", t.loinc);
+                    let dict = crate::labs::Dictionary::builtin();
+                    assert!(dict.by_code(&t.loinc).is_some(), "{}", t.loinc);
                     if let Some(u) = &t.unit {
-                        assert_eq!(crate::labs::normalize_unit(row.unit.as_deref().unwrap()), Some(u.as_str()), "{}", row.name);
+                        assert_eq!(dict.normalize_unit(row.unit.as_deref().unwrap()), Some(u.as_str()), "{}", row.name);
                     }
                     if let Some(range) = &row.range {
                         let r = crate::labs::parse_range(range).unwrap();

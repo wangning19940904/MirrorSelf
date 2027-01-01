@@ -26,6 +26,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::config::OcrConfig;
 use crate::error::invalid;
+use crate::labs::Dictionary;
 
 pub use validate::{validate, Context as ValidateContext, Reason, Validated};
 
@@ -167,6 +168,8 @@ pub struct ReportInfo {
 pub struct LabResult {
     /// The analyte exactly as printed (untrusted document text).
     pub analyte_name: String,
+    /// The analyte's code in the lab dictionary: a LOINC code, or the
+    /// `local:` code of an analyte a schema pack defines.
     pub loinc: Option<String>,
     pub value: Option<f64>,
     /// Qualitative results (`阴性`, `negative`) or values that did not parse.
@@ -207,9 +210,11 @@ pub trait ModelProvider: Send + Sync {
     }
 
     /// Fills the §5 schema from OCR output. The default is the deterministic
-    /// layout parser; LLM providers override this.
-    fn extract(&self, ocr: &OcrDocument, lang: Option<&str>) -> Result<LabExtraction> {
-        Ok(rules::extract(ocr, lang))
+    /// layout parser; LLM providers override this. `dict` is the home's lab
+    /// dictionary (built-ins plus schema packs): the names and units a row
+    /// can be matched to, and the codes `loinc` may carry.
+    fn extract(&self, ocr: &OcrDocument, lang: Option<&str>, dict: &Dictionary) -> Result<LabExtraction> {
+        Ok(rules::extract(ocr, lang, dict))
     }
 
     /// Name and version of the extractor, recorded with each extraction.

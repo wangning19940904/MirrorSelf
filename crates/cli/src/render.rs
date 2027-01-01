@@ -260,6 +260,24 @@ pub fn codes(v: &Value) -> String {
     out
 }
 
+pub fn schema(v: &Value) -> String {
+    let mut out = String::new();
+    let packs: Vec<&Value> = v["packs"].as_array().into_iter().flatten().collect();
+    let _ = writeln!(out, "{} built-in lab analytes; {} schema pack(s) in {}", s(&v["built_in_analytes"]), packs.len(), s(&v["dir"]));
+    for p in packs {
+        let analytes: Vec<&Value> = p["analytes"].as_array().into_iter().flatten().collect();
+        let _ = writeln!(out, "\n{} {}  ({} analytes, {})", s(&p["name"]), s(&p["version"]), analytes.len(), s(&p["file"]));
+        for a in analytes {
+            let unit = if a["qualitative"] == true { "qualitative".to_string() } else { s(&a["unit"]) };
+            let _ = writeln!(out, "  {:<28} {:<32} {:<14} {}", s(&a["code"]), s(&a["display"]), unit, s(&a["display_zh"]));
+        }
+    }
+    if v["packs"].as_array().is_some_and(Vec::is_empty) {
+        let _ = writeln!(out, "Put a pack there to add analytes (examples/schema/ has one to start from).");
+    }
+    out
+}
+
 pub fn audit(v: &Value) -> String {
     let mut out = String::new();
     for a in v["items"].as_array().into_iter().flatten() {

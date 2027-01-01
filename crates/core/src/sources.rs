@@ -14,6 +14,7 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::ids::stable_id;
+use crate::labs::Dictionary;
 use crate::models::ModelProvider;
 use crate::pipeline::Processor;
 use crate::vault::{RawMeta, Vault};
@@ -51,6 +52,9 @@ pub struct RawCtx<'a> {
     pub run_id: &'a str,
     /// OCR and extraction for documents (`[ocr]`), chosen by the host.
     pub models: &'a dyn ModelProvider,
+    /// The lab dictionary: the built-in analytes plus the home's schema
+    /// packs. A processor that reads it says so in [`Source::data`].
+    pub labs: &'a Dictionary,
 }
 
 /// Runs once per raw object of the listed kinds and per processor version.
@@ -73,6 +77,8 @@ pub struct GlobalCtx<'a> {
     pub config: &'a Config,
     pub vault: &'a Vault,
     pub run_id: &'a str,
+    /// The lab dictionary; see [`RawCtx::labs`].
+    pub labs: &'a Dictionary,
 }
 
 /// Runs over the whole index after any per-object output changed. A stage
@@ -102,11 +108,25 @@ pub struct Source {
     /// so the first `process` after the answer changes picks them up.
     /// [`accept_all`] unless a source's work on some kinds is optional.
     pub accepts: fn(config: &Config, models: &dyn ModelProvider, kind: &str) -> bool,
+    /// Names the data one of this source's processors or stages reads
+    /// besides its input, when that data can change without a new build
+    /// (today: the schema packs behind the lab dictionary): a short, stable
+    /// signature of it, or `None` when the processor reads none. The
+    /// pipeline appends it to the version recorded with each run
+    /// (`1.1.0+packs.3f2a9c1d5e6b`), so a change re-runs the processor
+    /// exactly as a version bump does. [`no_data`] unless a processor reads
+    /// such data.
+    pub data: fn(processor: &Processor, labs: &Dictionary) -> Option<String>,
 }
 
 /// The default [`Source::accepts`]: every kind its processors list.
 pub fn accept_all(_config: &Config, _models: &dyn ModelProvider, _kind: &str) -> bool {
     true
+}
+
+/// The default [`Source::data`]: processors that read only their input.
+pub fn no_data(_processor: &Processor, _labs: &Dictionary) -> Option<String> {
+    None
 }
 
 impl Source {
@@ -122,6 +142,7 @@ impl Source {
             post_index: &[],
             derived_tables: &[],
             accepts: accept_all,
+            data: no_data,
         }
     }
 }

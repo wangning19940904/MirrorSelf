@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use rusqlite::Connection;
 
 use crate::codes;
-use crate::labs;
+use crate::labs::Dictionary;
 use crate::crypto::SubKeys;
 
 /// In file-number order. A migration's position here is its
@@ -22,7 +22,9 @@ const MIGRATIONS: &[&str] = &[
     include_str!("schema/0008_report_details.sql"),
 ];
 
-pub fn open(path: &Path, keys: &SubKeys) -> Result<Connection> {
+/// Opens the index and brings it up to date: migrations, metric codes, and
+/// the lab codes of `labs` (the dictionary this home runs with).
+pub fn open(path: &Path, keys: &SubKeys, labs: &Dictionary) -> Result<Connection> {
     let conn = Connection::open(path).with_context(|| format!("opening {}", path.display()))?;
     pragma(&conn, &format!("PRAGMA key = \"x'{}'\"", keys.index_key_hex()))?;
     conn.query_row("SELECT count(*) FROM sqlite_master", [], |r| r.get::<_, i64>(0))
@@ -32,7 +34,7 @@ pub fn open(path: &Path, keys: &SubKeys) -> Result<Connection> {
     pragma(&conn, "PRAGMA synchronous = NORMAL")?;
     migrate(&conn)?;
     codes::seed(&conn)?;
-    labs::seed(&conn)?;
+    labs.seed(&conn)?;
     Ok(conn)
 }
 
