@@ -53,7 +53,9 @@ System Architecture v1*, plus the multi-source demo described in
   viewer becomes an imaging study on the day its overlay names.
 - **Schema packs.** A TOML file in `<home>/schema/` teaches the engine lab
   analytes it does not know (names as printed, a LOINC or local code, units
-  and conversion factors) without a rebuild; see [Schema packs](#schema-packs).
+  and conversion factors), and kinds of record of your own (receipts,
+  tickets, books) with typed fields, without a rebuild; see
+  [Schema packs](#schema-packs).
 - **One query layer, three surfaces.** The CLI (`--json` on every read), REST
   (`/v1`, bearer token, loopback only) and MCP over stdio (12 read-only tools,
   the `mirrorself://schema` resource and 2 prompts). An agent can use the same
@@ -359,15 +361,33 @@ with no wrong value skipping the queue. Re-run it with
 
 ## Schema packs
 
+A schema pack is a TOML file in `<home>/schema/` (by default
+`~/.mirrorself/schema/`) that teaches this home something new: lab analytes
+(`[[analyte]]`), kinds of record (`[[collection]]`), or both. It is a data
+file, not a plugin: nothing in it runs. A few come with the binary:
+
+```bash
+./target/release/mirrorself schema presets
+```
+
+```bash
+./target/release/mirrorself schema add book
+```
+
+`schema add` copies a preset (`receipt`, `ticket`, `book` or
+`specialist-tests`, the commented files in [examples/schema](examples/schema))
+into the home and applies it. The copy is yours to change; a file that is
+already there is never overwritten. `mirrorself schema` lists the packs that
+loaded and what each defines.
+
+### Lab analytes
+
 The built-in dictionary knows the analytes of an ordinary checkup. A
 specialist panel (hormones, tumour markers, vitamins) prints names it does
 not know: those rows wait in the review queue as `unmapped_analyte`, and a
-screenshot that shows nothing else is not recognised as a report. A schema
-pack adds the missing analytes. It is a data file, not a plugin: nothing in
-it runs.
-
-Put a TOML file in `<home>/schema/` (by default `~/.mirrorself/schema/`;
-create the folder). [examples/schema/specialist-tests.toml](examples/schema/specialist-tests.toml)
+screenshot that shows nothing else is not recognised as a report. An
+`[[analyte]]` entry adds what is missing.
+[examples/schema/specialist-tests.toml](examples/schema/specialist-tests.toml)
 is a commented pack to start from.
 
 ```toml
@@ -402,30 +422,124 @@ plausible = [0.05, 200]              # optional
 Then:
 
 ```bash
-./target/release/mirrorself schema
-```
-
-```bash
 ./target/release/mirrorself process
 ```
 
-`schema` lists the packs that loaded and the analytes each adds. `process`
-extracts every report again from the OCR already stored (no OCR runs), so
-rows that waited as unmapped are filed under the pack's codes, and uploads
-that were plain files are looked at again. The same happens after you edit
-or remove a pack: the packs' names, versions and content hashes are part of
-the version `report.extract` records (`1.2.0+packs.3f2a9c1d5e6b`), and each
-document lists the packs it was read with in `details.schema_packs`. Review
-decisions are kept, and a rebuild from the vault gives the same index for
-the same packs.
+`process` extracts every report again from the OCR already stored (no OCR
+runs), so rows that waited as unmapped are filed under the pack's codes, and
+uploads that were plain files are looked at again. The same happens after
+you edit or remove a pack that holds analytes: the names, versions and
+content hashes of those packs are part of the version `report.extract`
+records (`1.2.0+packs.3f2a9c1d5e6b`), and each document lists them in
+`details.schema_packs`. Review decisions are kept, and a rebuild from the
+vault gives the same index for the same packs.
 
-What a pack can and cannot do:
+### Kinds of record
 
-- It adds; it never overrides. A code or a name that a built-in analyte or
-  another pack already has is an error, as are an unknown key, a LOINC code
-  with a wrong check digit and a factor that is not a positive number. A
-  pack with an error stops every command with a message that names the file
-  and the entry, rather than running with half a dictionary.
+A `[[collection]]` entry defines a kind of record with typed fields. Each
+collection is a view, `v_c_<id>`, with a column per field, and its records
+are on the timeline and in search.
+
+```toml
+name = "tea"
+version = "1.0.0"
+
+[[collection]]
+id = "tea"                           # read as v_c_tea
+display = "Tea"
+display_zh = "茶"
+category = "nutrition"
+key = ["name", "bought_on"]          # optional: what makes two records one
+time = "bought_on"                   # optional: puts it on the timeline
+title = "name"                       # what a record is called
+
+[[collection.field]]
+id = "name"
+type = "text"
+display = "Name"
+required = true
+
+[[collection.field]]
+id = "bought_on"
+type = "date"
+display = "Bought on"
+
+[[collection.field]]
+id = "price"
+type = "money"
+display = "Price"
+currency = "CNY"                     # for an amount that names none
+```
+
+| Key of a collection | Meaning |
+|---|---|
+| `id` | 1 to 40 of `a-z`, `0-9` and `_`, starting with a letter. Unique among all packs. |
+| `display`, `display_zh`, `description` | Names (at most 80 characters) and one line (at most 300) that says what belongs here, for people and for agents that choose a collection. Only `display` is required. |
+| `category` | One of `sleep`, `activity`, `cardio`, `metabolic`, `labs`, `nutrition`, `symptoms`, `meds`, `finance`, `work`, `documents`, `media`, `travel`, `culture`, `other`. |
+| `key` | Up to 4 fields that together identify a record. Two records that agree on all of them are one. A record that lacks one of them falls back on the recipe's `key_field`, or stands for itself. |
+| `time` | The `date` or `datetime` field that says when it happened. |
+| `title` | The `text` field a record is called by. |
+
+| Key of a field | Meaning |
+|---|---|
+| `id` | As above, and not a word SQL reserves (`order`, `from`), nor `local_date`, `item_id`, `raw_id` or anything starting with `record_`. |
+| `type` | See below. |
+| `display`, `display_zh`, `description` | As above. |
+| `required` | `true` if a record should always have it. |
+| `currency` | For `money`: the currency of an amount that names none. |
+| `choices` | For `text`: the only values accepted (at most 50). |
+
+| Type | Accepts | Columns of `v_c_<id>` |
+|---|---|---|
+| `text` | Text; a list of names becomes one text | `f` |
+| `integer`, `number` | `412`, `4.5`, `"1,024"` | `f` |
+| `boolean` | `true`, `false`, `"yes"`, `"no"`, `"是"`, `"否"` | `f` (1 or 0) |
+| `date` | `2026-11-02`, `2026/11/2`, or a date-time | `f` |
+| `datetime` | RFC 3339, `2026-11-02 18:30`, a date alone, Unix seconds or milliseconds | `f` (local time), `f_utc` (empty when the offset is not known) |
+| `money` | `{"amount": "12.50", "currency": "CNY"}` or `"12.50 CNY"` | `f_minor` (exact, in minor units), `f_currency`, `f_text`, `f` (for display) |
+
+Amounts are exact: nothing is rounded, and an amount with more decimals than
+its currency has does not fit. Add them up with `sum(f_minor)` per
+`f_currency`. They are not added to the spending from payment exports.
+
+Two things fill a collection:
+
+- a sync recipe that names it and maps its fields
+  ([docs/sync.md](docs/sync.md#filling-a-collection)). When a record comes
+  back in a later response, the newest response wins;
+- a decision to file an item (an uploaded screenshot, a synced mail) as a
+  record. Filing an item again replaces its record, and a filed record
+  stands before a synced one. The decision is kept in the vault.
+
+A synced value that does not fit its field is never dropped in silence: the
+record is kept, the field is empty, and `record_problems` names the field
+and the reason. `mirrorself schema` counts such records and shows what is
+wrong with a recipe's mapping (a path no record has, a required field that
+is not mapped). A filing that does not fit is refused.
+
+Every view also has `record_id`, `local_date`, `record_origin` (`sync` or
+`filed`), `record_problems`, and `item_id` and `raw_id` for citations.
+`v_records` spans all collections:
+
+```bash
+./target/release/mirrorself sql "SELECT local_date, collection, title FROM v_records ORDER BY local_date DESC"
+```
+
+Adding, editing or removing a collection reads the records again from the
+items and filings already stored. No report is extracted again and nothing
+is fetched, unless the pack also holds analytes: then any edit to the file
+counts as an edit to those, so keep the two in separate files. When a pack
+is removed its view and records go, and the raw data and the filings stay:
+put the pack back and the records are back.
+
+### What a pack can and cannot do
+
+- It adds; it never overrides. A code, a name or a collection that is
+  built in or that another pack already has is an error, as are an unknown
+  key, a LOINC code with a wrong check digit and a factor that is not a
+  positive number. A pack with an error stops every command with a message
+  that names the file and the entry, rather than running with half a
+  dictionary.
 - It can name units the engine does not know (`ug/dL`, `kU/L`). A unit
   nobody has named is read as a word, not a unit. In a printed table the
   row then waits for review without its unit. In a clinic app's screenshot,
@@ -434,15 +548,15 @@ What a pack can and cannot do:
   queue: naming the unit is what makes that row readable.
 - Flags and reference ranges still come only from the report. A pack has
   nowhere to put a range or a judgment.
-- Display names from a pack appear in results and in the
-  `mirrorself://schema` resource as the pack wrote them (one line, at most
-  80 characters). Install packs you have read.
+- Names and descriptions from a pack appear in results and in the
+  `mirrorself://schema` resource as the pack wrote them (one line each).
+  They never go into a tool description. Install packs you have read.
 - A running `mirrorself serve` reads the packs again the next time it
   processes something (an upload, a sync). Restart it to apply a change at
   once.
 
-Packs do not add document types, tables, qualitative words, layout rules or
-code; see "Not yet".
+Packs do not add qualitative words, layout rules, rules that recognise a
+file as a record, or code; see "Not yet".
 
 ## Not yet
 
@@ -451,9 +565,10 @@ redaction (M4), device mode (M5), Android and Huawei import (M6), a web
 console for the review queue, LLM extraction providers for lab reports,
 cloud storage adapters, FHIR and Parquet export, and vector search.
 Schema packs are the first piece of an engine that users extend; so far
-they add lab analytes and units only. Plugins that run code, packs for
-other kinds of document or their own tables, other storage backends and any
-user interface for packs are not there.
+they add lab analytes, units and kinds of record. Plugins that run code,
+packs that say how to read a kind of document, daily metrics from a
+collection (`GROUP BY local_date` over its view gives the same numbers),
+other storage backends and any user interface for packs are not there.
 An uploaded report is recognised by its content, but there is no way yet to
 overrule that for a whole file: a file wrongly filed as a report has its
 values rejected one by one (`mirrorself review reject`), and bytes already
@@ -476,7 +591,7 @@ crates/server   REST API (axum), upload page and MCP server (stdio)
 crates/cli      the mirrorself binary
 fixtures/       synthetic fixtures used by the tests, one folder per source
                 (checkup reports: fixtures/reports)
-examples/       a schema pack to start from (examples/schema)
+examples/       schema packs to start from (examples/schema), also in the binary
 docs/           the demo plan and one guide per source and feature
 tools/          fixture generators (synthetic reports: render.swift, regenerate.sh)
 ```

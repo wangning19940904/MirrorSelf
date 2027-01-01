@@ -12,6 +12,8 @@ use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::collections::{check_id, currency_code};
+
 /// Raw kinds the generic tier parses.
 pub const KIND_MCP_RESPONSE: &str = "mcp_response";
 pub const KIND_CLI_RESPONSE: &str = "cli_response";
@@ -142,11 +144,75 @@ pub struct ItemRules {
     /// The source's own last-modified time → `items.source_updated_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_field: Option<String>,
+    /// The schema-pack collection each record is also kept in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    /// Collection field → where its value is in the record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, FieldSource>,
 }
 
 impl ItemRules {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// Where a collection field's value comes from: a path into the record, or
+/// a table that says more.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FieldSource {
+    Path(String),
+    Rule(FieldRule),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldRule {
+    /// Exactly one of `path` and `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The same value for every record, such as `"train"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Constant>,
+    /// For money: the currency of every amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// For money: where the currency is in the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_path: Option<String>,
+    /// For money: the amount counts minor units (1280 is 12.80).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minor_units: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "expected text, a number, true or false")]
+pub enum Constant {
+    Boolean(bool),
+    Integer(i64),
+    Number(f64),
+    Text(String),
+}
+
+impl<'de> Deserialize<'de> for FieldSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        // By hand, so that a mistake inside the table is named.
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = FieldSource;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a path such as \"price.value\", or a table with `path` or `value`")
+            }
+            fn visit_str<E: serde::de::Error>(self, path: &str) -> Result<FieldSource, E> {
+                Ok(FieldSource::Path(path.to_string()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<FieldSource, A::Error> {
+                FieldRule::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(FieldSource::Rule)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -312,6 +378,9 @@ fn check(def: &RecipeDef) -> Result<Recipe> {
         None => FixedOffset::east_opt(0).expect("zero offset"),
     };
     check_items(&def.items)?;
+    if def.items.collection.is_some() && ![KIND_MCP_RESPONSE, KIND_CLI_RESPONSE].contains(&def.kind.as_str()) {
+        bail!("items.collection needs kind = \"{KIND_MCP_RESPONSE}\" or \"{KIND_CLI_RESPONSE}\"; other kinds have their own parser");
+    }
     if def.github.is_some() && def.source != "github" {
         bail!("[sync.github] only applies to recipes with source = \"github\"");
     }
@@ -466,8 +535,55 @@ fn check_items(r: &ItemRules) -> Result<()> {
         ("items.updated_field", &r.updated_field),
     ] {
         if let Some(p) = v {
-            if p.split('.').any(str::is_empty) && !p.is_empty() {
-                bail!("{field} \"{p}\" is not a dot-separated path");
+            check_path(field, p)?;
+        }
+    }
+    check_fields(r)
+}
+
+fn check_path(field: &str, p: &str) -> Result<()> {
+    if p.split('.').any(str::is_empty) && !p.is_empty() {
+        bail!("{field} \"{p}\" is not a dot-separated path");
+    }
+    Ok(())
+}
+
+/// The collection part of the rules, as far as it can be checked without
+/// the schema packs; `collections::check_recipe` does the rest.
+fn check_fields(r: &ItemRules) -> Result<()> {
+    let id = |what: &str, v: &str| check_id(what, v).map_err(|e| anyhow::anyhow!(e));
+    let Some(collection) = &r.collection else {
+        if !r.fields.is_empty() {
+            bail!("items.fields needs items.collection, the collection the fields belong to");
+        }
+        return Ok(());
+    };
+    id("items.collection", collection)?;
+    if r.fields.is_empty() {
+        bail!("items.collection needs a [sync.items.fields] table that says where each field is in the response");
+    }
+    for (name, source) in &r.fields {
+        id("items.fields", name)?;
+        let label = format!("items.fields.{name}");
+        let rule = match source {
+            FieldSource::Path(p) => {
+                check_path(&label, p)?;
+                continue;
+            }
+            FieldSource::Rule(rule) => rule,
+        };
+        if rule.path.is_some() == rule.value.is_some() {
+            bail!("{label} needs exactly one of path and value");
+        }
+        if rule.currency.is_some() && rule.currency_path.is_some() {
+            bail!("{label} has both currency and currency_path; use one");
+        }
+        for p in [&rule.path, &rule.currency_path].into_iter().flatten() {
+            check_path(&label, p)?;
+        }
+        if let Some(c) = &rule.currency {
+            if currency_code(c).is_none() {
+                bail!("{label}: currency \"{c}\" must be a three-letter code such as CNY");
             }
         }
     }

@@ -1,0 +1,95 @@
+# A schema pack with one kind of record: books you own, want or have read.
+#
+# `mirrorself schema add book` copies this file to <home>/schema/. From then on
+# it is yours: change it, and `mirrorself process` reads every record again in
+# the new format. The README ("Schema packs") describes every key, and
+# docs/sync.md shows a recipe that fills this collection from a command.
+
+name = "book"                 # a-z, 0-9, '.', '_', '-'; unique among your packs
+version = "1.0.0"             # yours to bump when you change the pack
+description = "A reading list: books, where you are with them and what you thought"
+
+[[collection]]
+id = "book"                   # records are read as `v_c_book`; a-z, 0-9 and '_'
+display = "Book"
+display_zh = "书"
+description = "One book, whichever edition; reading it again updates the same record."
+category = "culture"
+key = ["title", "author"]     # two records that agree on both are one book
+time = "finished_on"          # a date or datetime field: finished books are on the timeline
+title = "title"               # a text field: what the record is called
+
+[[collection.field]]
+id = "title"
+type = "text"
+display = "Title"
+display_zh = "书名"
+required = true
+
+[[collection.field]]
+id = "author"
+type = "text"                 # a list of names becomes one text, separated by commas
+display = "Author"
+display_zh = "作者"
+
+[[collection.field]]
+id = "status"
+type = "text"
+display = "Status"
+display_zh = "阅读状态"
+choices = ["want", "reading", "read"]    # anything else is refused; add your own
+
+[[collection.field]]
+id = "started_on"
+type = "date"
+display = "Started on"
+display_zh = "开始日期"
+
+[[collection.field]]
+id = "finished_on"
+type = "date"
+display = "Finished on"
+display_zh = "读完日期"
+
+[[collection.field]]
+id = "rating"
+type = "number"
+display = "Your rating"
+display_zh = "评分"
+description = "On the scale you use everywhere, such as 1 to 5."
+
+[[collection.field]]
+id = "pages"
+type = "integer"
+display = "Pages"
+display_zh = "页数"
+
+[[collection.field]]
+id = "isbn"
+type = "text"                 # digits that are a name, not an amount, are text
+display = "ISBN"
+
+[[collection.field]]
+id = "publisher"
+type = "text"
+display = "Publisher"
+display_zh = "出版社"
+
+[[collection.field]]
+id = "price"
+type = "money"                # columns price_minor (exact), price_currency, price_text and price
+display = "Price"
+display_zh = "价格"
+currency = "CNY"              # for an amount that names no currency
+
+[[collection.field]]
+id = "owned"
+type = "boolean"
+display = "Owned"
+display_zh = "已购"
+
+[[collection.field]]
+id = "note"
+type = "text"
+display = "Note"
+display_zh = "笔记"

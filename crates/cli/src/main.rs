@@ -6,6 +6,7 @@
 
 mod cmd_agent;
 mod cmd_items;
+mod cmd_schema;
 mod cmd_sync;
 mod render;
 
@@ -148,8 +149,12 @@ enum Command {
     Sql { sql: String },
     /// Metric codes and how much data each has
     Codes,
-    /// Schema packs loaded from <home>/schema/*.toml and the lab analytes they add
-    Schema,
+    /// Schema packs loaded from <home>/schema/*.toml: the lab analytes and the
+    /// kinds of record they add, and presets to start from
+    Schema {
+        #[command(subcommand)]
+        cmd: Option<cmd_schema::SchemaCmd>,
+    },
     /// Recent agent and API access
     Audit {
         #[arg(long, default_value_t = 50)]
@@ -500,36 +505,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         Command::Entity { name } => out(q.entity(&name)?, render::pretty),
         Command::Sql { sql } => out(q.run_sql(&sql)?, render::sql),
         Command::Codes => out(q.codes()?, render::codes),
-        Command::Schema => {
-            let dict = app.dictionary();
-            let packs: Vec<Value> = dict
-                .packs()
-                .iter()
-                .map(|p| {
-                    let analytes: Vec<Value> = dict
-                        .analytes()
-                        .iter()
-                        .filter(|a| a.pack.as_deref() == Some(p.name.as_str()))
-                        .map(|a| {
-                            json!({
-                                "code": a.code, "display": a.display, "display_zh": a.display_zh,
-                                "aliases": a.aliases, "unit": (!a.qualitative).then_some(&a.unit),
-                                "other_units": a.alt_units.iter().map(|(u, _)| u).collect::<Vec<_>>(),
-                                "qualitative": a.qualitative,
-                            })
-                        })
-                        .collect();
-                    json!({ "name": p.name, "version": p.version, "sha256": p.sha256, "file": p.file, "analytes": analytes })
-                })
-                .collect();
-            let v = json!({
-                "dir": app.home().schema_dir().display().to_string(),
-                "built_in_analytes": dict.analytes().iter().filter(|a| a.pack.is_none()).count(),
-                "signature": dict.signature(),
-                "packs": packs,
-            });
-            out(v, render::schema);
-        }
+        Command::Schema { cmd } => cmd_schema::run(app, cmd, out)?,
         Command::Audit { limit } => out(q.audit(Some(limit))?, render::audit),
         Command::Raw(RawCmd::List) => out(app.raw_list()?, render::raw_list),
         Command::Raw(RawCmd::Get { id, out: path }) => {

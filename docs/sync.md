@@ -118,10 +118,12 @@ it printed, else its text.
 | `title_field`, `text_field` | Where the title (first line, 200 characters) and text come from. Defaults: the first of `title`, `name`, `subject`, `summary`, `message`, and of `body`, `description`, `text`, `content`. |
 | `time_field`, `end_field` | When the record happened: RFC 3339, `YYYY-MM-DD`, or Unix seconds or milliseconds. |
 | `updated_field` | The source's own last-modified time → `items.source_updated_at`. |
+| `collection`, `fields` | Also keep each record in a collection of a schema pack; see [Filling a collection](#filling-a-collection). |
 
 Paths are dot-separated object keys, e.g. `commit.author.date`. The rules are
 read when a response is processed; after changing them, run
-`mirrorself process --rebuild`.
+`mirrorself process --rebuild`. `collection` and `fields` are read from the
+items already stored: for them `mirrorself process` is enough.
 
 ## The GitHub recipe
 
@@ -272,6 +274,63 @@ args = [
 `lark-cli` keeps its own login under the user's home directory, so no
 secret is needed here. If a future command needs a token, put it in
 `[sync.cli.env]` as `"${secret:<name>}"`, never in `args`.
+
+## Filling a collection
+
+A schema pack can define a kind of record with typed fields (README, "Schema
+packs"). A recipe fills it by naming the collection and saying where each
+field is in a record. This one reads a list of books the user keeps in a
+JSON file, into the `book` preset (`mirrorself schema add book`):
+
+```toml
+[[sync]]
+name = "reading-list"
+adapter = "cli"
+source = "reading_list"
+kind = "cli_response"
+interval = "1d"
+utc_offset = "+08:00"
+[sync.cli]
+program = "cat"
+args = ["/path/to/reading-list.json"]
+[sync.items]
+subtype = "book"
+category = "culture"
+records = "books"
+collection = "book"
+[sync.items.fields]
+title = "name"
+author = "authors"
+finished_on = "finished_at"
+rating = "my.stars"
+owned = { value = true }
+price = { path = "paid.cents", currency_path = "paid.currency", minor_units = true }
+```
+
+A field takes a path, like the rules above, or a table:
+
+| Key | Meaning |
+|---|---|
+| `path` | Where the value is. |
+| `value` | Instead of `path`: the same value for every record. |
+| `currency` | For a money field: the currency of every amount. |
+| `currency_path` | For a money field: where the currency is. |
+| `minor_units` | For a money field: `true` when amounts count minor units (1280 is 12.80). |
+
+Date-times without an offset, or in UTC, are read in the recipe's
+`utc_offset`. `collection` needs kind `mcp_response` or `cli_response`.
+
+Records are the same when they agree on the collection's `key`; failing
+that, on the recipe's `key_field`. Of several versions the one in the newest
+response is kept, and `v_records.sources` counts the items that hold it.
+
+What does not fit is kept and said. A value of the wrong type leaves its
+field empty and is named in the record's `record_problems`. A mapping that
+cannot work (a field the collection does not have, a required field without
+a path, a path no record has anything at, a collection no pack defines) is
+shown by `sync run`, `process` and `mirrorself schema`, and the sync itself
+still succeeds: the response is in the vault, and `mirrorself process` fills
+the records once the mapping or the pack is right.
 
 ## Safety rules
 

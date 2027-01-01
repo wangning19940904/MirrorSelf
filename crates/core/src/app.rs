@@ -184,10 +184,10 @@ impl App {
     /// has since edited (two processes with different packs would each undo
     /// the other's extraction). A pack that no longer validates is an
     /// error, and the dictionary in use stays.
-    fn refresh_dictionary(&self) -> Result<Arc<Dictionary>> {
+    pub fn refresh_dictionary(&self) -> Result<Arc<Dictionary>> {
         let fresh = Dictionary::load(&self.home.schema_dir())?;
         let current = self.dictionary();
-        if fresh.signature() == current.signature() {
+        if fresh.all_packs() == current.all_packs() {
             return Ok(current);
         }
         fresh.seed(&self.conn)?;

@@ -1,0 +1,101 @@
+# A schema pack with one kind of record: tickets for trains, flights and events.
+#
+# `mirrorself schema add ticket` copies this file to <home>/schema/. From then
+# on it is yours: change it, and `mirrorself process` reads every record again
+# in the new format. The README ("Schema packs") describes every key.
+
+name = "ticket"               # a-z, 0-9, '.', '_', '-'; unique among your packs
+version = "1.0.0"             # yours to bump when you change the pack
+description = "Train, flight and event tickets"
+
+[[collection]]
+id = "ticket"                 # records are read as `v_c_ticket`; a-z, 0-9 and '_'
+display = "Ticket"
+display_zh = "票"
+description = "A seat on a train or a flight, or a place at a concert, film, match or exhibition. One record per leg of a journey."
+category = "travel"
+# Two records that agree on all of these are one ticket. If you keep several
+# tickets for the same departure (a family's), add "seat".
+key = ["kind", "name", "starts_at"]
+time = "starts_at"            # a date or datetime field: puts the record on the timeline
+title = "name"                # a text field: what the record is called
+
+[[collection.field]]
+id = "kind"
+type = "text"
+display = "Kind"
+display_zh = "类型"
+required = true
+choices = ["train", "flight", "event"]   # anything else is refused; add your own
+
+[[collection.field]]
+id = "name"
+type = "text"
+display = "Train, flight or event"
+display_zh = "车次、航班或活动"
+description = "The train or flight number (G7, MU5101), or the name of the event."
+required = true
+
+[[collection.field]]
+id = "starts_at"
+type = "datetime"             # `starts_at` is the local time there, `starts_at_utc` the instant when it is known
+display = "Departs or starts"
+display_zh = "出发或开始时间"
+required = true
+
+[[collection.field]]
+id = "ends_at"
+type = "datetime"
+display = "Arrives or ends"
+display_zh = "到达或结束时间"
+
+[[collection.field]]
+id = "from_place"             # `from` and `to` are words of SQL, so a field cannot be called that
+type = "text"
+display = "From"
+display_zh = "出发地"
+
+[[collection.field]]
+id = "to_place"
+type = "text"
+display = "To"
+display_zh = "目的地"
+
+[[collection.field]]
+id = "venue"
+type = "text"
+display = "Venue"
+display_zh = "场馆"
+description = "For an event: where it takes place."
+
+[[collection.field]]
+id = "seat"
+type = "text"
+display = "Seat"
+display_zh = "座位"
+description = "Carriage, class, row and seat as printed."
+
+[[collection.field]]
+id = "gate"
+type = "text"
+display = "Gate or entrance"
+display_zh = "检票口"
+
+[[collection.field]]
+id = "price"
+type = "money"                # columns price_minor (exact), price_currency, price_text and price
+display = "Price"
+display_zh = "票价"
+currency = "CNY"              # for an amount that names no currency
+
+[[collection.field]]
+id = "booking_number"
+type = "text"
+display = "Booking number"
+display_zh = "订单号"
+
+[[collection.field]]
+id = "cancelled"
+type = "boolean"
+display = "Cancelled or refunded"
+display_zh = "已退票"

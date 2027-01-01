@@ -8,7 +8,7 @@ use serde_json::Value;
 /// that renders it for a terminal when `--json` is off.
 pub type Out<'a> = &'a dyn Fn(Value, fn(&Value) -> String);
 
-fn s(v: &Value) -> String {
+pub fn s(v: &Value) -> String {
     match v {
         Value::Null => "–".into(),
         Value::String(t) => t.clone(),
@@ -90,10 +90,22 @@ pub fn process(v: &Value) -> String {
             } else if o.get("recognised") == Some(&Value::Bool(true)) {
                 out.push_str(" recognised as a report by its content");
             }
+            out.push_str(&recipe_problems(&r["outputs"]));
         }
         out.push('\n');
     }
     let _ = writeln!(out, "Done in {} ms.", s(&v["elapsed_ms"]));
+    out
+}
+
+/// What is wrong with the recipes that fill collections, a line each.
+pub fn recipe_problems(outputs: &Value) -> String {
+    let mut out = String::new();
+    for r in outputs["recipes"].as_array().into_iter().flatten() {
+        for p in r["problems"].as_array().into_iter().flatten() {
+            let _ = write!(out, "\n    recipe {} → {}: {}", s(&r["recipe"]), s(&r["collection"]), s(p));
+        }
+    }
     out
 }
 
@@ -256,24 +268,6 @@ pub fn codes(v: &Value) -> String {
             s(&c["category"]),
             s(&c["days_with_data"])
         );
-    }
-    out
-}
-
-pub fn schema(v: &Value) -> String {
-    let mut out = String::new();
-    let packs: Vec<&Value> = v["packs"].as_array().into_iter().flatten().collect();
-    let _ = writeln!(out, "{} built-in lab analytes; {} schema pack(s) in {}", s(&v["built_in_analytes"]), packs.len(), s(&v["dir"]));
-    for p in packs {
-        let analytes: Vec<&Value> = p["analytes"].as_array().into_iter().flatten().collect();
-        let _ = writeln!(out, "\n{} {}  ({} analytes, {})", s(&p["name"]), s(&p["version"]), analytes.len(), s(&p["file"]));
-        for a in analytes {
-            let unit = if a["qualitative"] == true { "qualitative".to_string() } else { s(&a["unit"]) };
-            let _ = writeln!(out, "  {:<28} {:<32} {:<14} {}", s(&a["code"]), s(&a["display"]), unit, s(&a["display_zh"]));
-        }
-    }
-    if v["packs"].as_array().is_some_and(Vec::is_empty) {
-        let _ = writeln!(out, "Put a pack there to add analytes (examples/schema/ has one to start from).");
     }
     out
 }

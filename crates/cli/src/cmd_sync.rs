@@ -225,7 +225,14 @@ fn render_runs(v: &Value) -> String {
         }
         if let Some(p) = r["process"].as_object() {
             let errors = p["runs"].as_array().into_iter().flatten().filter(|x| x["status"] != "ok").count();
-            let _ = writeln!(out, "    processed: {} run(s), {} error(s)", p["runs"].as_array().map_or(0, Vec::len), errors);
+            let _ = write!(out, "    processed: {} run(s), {} error(s)", p["runs"].as_array().map_or(0, Vec::len), errors);
+            for run in p["runs"].as_array().into_iter().flatten() {
+                out.push_str(&crate::render::recipe_problems(&run["outputs"]));
+                if let Some(n) = run["outputs"]["records_with_problems"].as_i64().filter(|n| *n > 0) {
+                    let _ = write!(out, "\n    {n} record(s) hold values that did not fit their field (record_problems in v_c_*)");
+                }
+            }
+            out.push('\n');
         }
     }
     out

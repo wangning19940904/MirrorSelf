@@ -1040,6 +1040,36 @@ fn a_schema_pack_teaches_the_engine_new_analytes() {
     assert_eq!((row["value"].as_f64(), row["value_canonical"].as_f64(), row["unit_canonical"].as_str()), (Some(12.5), Some(31.25), Some("nmol/L")));
 }
 
+/// A pack that only defines collections says nothing about labs: adding,
+/// editing and removing it runs stages, and no report is extracted again.
+/// The report stays as it was read, and a rebuild gives the same.
+#[test]
+fn a_pack_of_collections_does_not_re_extract_labs() {
+    let (_dir, app) = new_app_with_pack();
+    let doc = import(&app, PACK_FILE, Lang::Zh);
+    let raw: String = app.conn().query_row("SELECT raw_id FROM documents WHERE id = ?1", [&doc], |r| r.get(0)).unwrap();
+    let (version, signature) = (extract_version(&app, &raw), app.dictionary().signature());
+    let before = snapshot(&app);
+    let details = app.query().document(&doc, false).unwrap()["details"].clone();
+    let path = app.home().schema_dir().join("book.toml");
+    let preset = mirrorself_core::labs::presets::find("book").unwrap().text;
+    for text in [Some(preset.to_string()), Some(preset.replace("id = \"pages\"", "id = \"page_count\"")), None] {
+        match &text {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        let report = app.process(false).unwrap();
+        assert!(report.errors().next().is_none());
+        assert!(report.runs.iter().all(|r| r.raw_id.is_none()), "{:?}", report.runs);
+        assert!(report.runs.iter().any(|r| r.processor == "collections.records"));
+        assert_eq!((extract_version(&app, &raw), app.dictionary().signature()), (version.clone(), signature.clone()));
+        assert_eq!(snapshot(&app), before);
+        app.process(true).unwrap();
+        assert_eq!(snapshot(&app), before);
+        assert_eq!(app.query().document(&doc, false).unwrap()["details"], details);
+    }
+}
+
 /// A pack also takes effect in a home that has no reports yet: its
 /// analytes are in the code list at once, and in search after the next
 /// `process`, which runs only the stages that read the dictionary's data.
