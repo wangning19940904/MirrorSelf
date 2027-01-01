@@ -26,6 +26,13 @@
 //! becomes an `imaging_study` with its own timeline event and no lab rows.
 //! `documents.details` keeps the rest of what was recognised (panels, a
 //! screenshot's capture kind, rows the source shows without a value).
+//!
+//! Names, codes and units come from the lab dictionary ([`Dictionary`]):
+//! the built-in analytes plus the home's schema packs. Extraction, and the
+//! stages that read its codes, have the packs' signature in their recorded
+//! version ([`Source::data`]), so adding, editing or removing a pack makes
+//! the next `process` extract again from the OCR already stored, and
+//! `documents.details.schema_packs` names the packs a document was read with.
 
 use std::collections::{BTreeMap, HashMap};
 
@@ -39,7 +46,7 @@ use crate::config::{Config, PipelineConfig};
 use crate::ids::{fingerprint, from_fp, stable_id};
 use crate::importers::files::pdf;
 use crate::importers::report as files;
-use crate::labs;
+use crate::labs::{self, Dictionary};
 use crate::models::{self, DocumentInput, LabExtraction, ModelProvider, OcrDocument, OcrPage, Reason, ValidateContext};
 use crate::ops;
 use crate::pipeline::{self, Processor};
@@ -66,6 +73,7 @@ pub static SOURCE: Source = Source {
         RawProcessor { processor: EXTRACT, kinds: KINDS, load: load_extract, clear: clear_extract },
     ],
     accepts,
+    data,
     pre_derive: &[GlobalStage {
         processor: Processor { name: "ops.replay", version: "1.0.0" },
         run: replay_ops,
@@ -99,6 +107,14 @@ fn detect(_name: Option<&str>, content: &[u8]) -> Option<&'static str> {
 /// candidate is read only where OCR exists and recognition is not off.
 fn accepts(config: &Config, models: &dyn ModelProvider, kind: &str) -> bool {
     kind == files::KIND || (config.ocr.recognises_uploads() && models.available())
+}
+
+/// OCR reads pixels, and provider links read names of clinics. Extraction,
+/// the replay of review edits and the analyte search index read names,
+/// codes or units from the dictionary, so they run again when the schema
+/// packs change.
+fn data(processor: &Processor, labs: &Dictionary) -> Option<String> {
+    matches!(processor.name, "report.extract" | "ops.replay" | "report.index").then(|| labs.signature()).flatten()
 }
 
 fn load_ocr(conn: &Connection, ctx: &RawCtx<'_>, content: &[u8]) -> Result<Value> {
@@ -136,7 +152,7 @@ fn load_ocr(conn: &Connection, ctx: &RawCtx<'_>, content: &[u8]) -> Result<Value
 }
 
 fn load_extract(conn: &Connection, ctx: &RawCtx<'_>, _content: &[u8]) -> Result<Value> {
-    extract(conn, ctx.models, &ctx.config.pipeline, ctx.raw_id, ctx.run_id, ctx.meta)
+    extract(conn, ctx.models, ctx.labs, &ctx.config.pipeline, ctx.raw_id, ctx.run_id, ctx.meta)
 }
 
 /// A new OCR version also re-runs extraction, which reads OCR's output.
@@ -164,8 +180,8 @@ fn clear_extract(conn: &Connection, processor: &str) -> Result<()> {
     Ok(())
 }
 
-fn replay_ops(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
-    ops::replay(conn)
+fn replay_ops(conn: &Connection, ctx: &GlobalCtx<'_>) -> Result<Value> {
+    ops::replay(conn, ctx.labs)
 }
 
 /// Checkups and imaging studies link to the provider named on the document.
@@ -189,10 +205,10 @@ fn link_providers(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
 /// Documents (their untrusted text included) and lab analytes in search.
 fn index_documents(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
     conn.execute_batch(
-        "DELETE FROM search_fts WHERE kind = 'metric' AND ref_id IN (SELECT code FROM codes WHERE code_system = 'loinc');
+        "DELETE FROM search_fts WHERE kind = 'metric' AND ref_id IN (SELECT code FROM codes WHERE category_id = 'labs');
          INSERT INTO search_fts (kind, ref_id, local_date, title, body)
            SELECT 'analyte', code, NULL, display, code || ' ' || coalesce(display_zh, '') || ' ' || category_id
-           FROM codes WHERE code_system = 'loinc';
+           FROM codes WHERE category_id = 'labs';
          INSERT INTO search_fts (kind, ref_id, local_date, title, body)
            SELECT 'document', d.id, d.issued_at, coalesce(d.title, 'Document'),
                   coalesce(d.provider_name, '') || ' ' ||
@@ -361,9 +377,10 @@ fn cached_ocr(conn: &Connection, document_id: &str, raw_id: &str) -> Result<Resu
 
 /// What a candidate must show before it is filed as a report. Nobody said
 /// the file is one, so a number beside a familiar word is not enough: a row
-/// counts only when it names a known analyte and its value fits that
-/// analyte (the right kind of unit, a plausible size), or when the source
-/// lists it without a value. Two such rows make a report; so does one that
+/// counts only when it names an analyte the dictionary knows (a built-in or
+/// one a schema pack defines) and its value fits that analyte (the right
+/// kind of unit, a plausible size), or when the source lists it without a
+/// value. Two such rows make a report; so does one that
 /// carries a printed reference range; so does an imaging viewer's overlay.
 /// A title above a row proves nothing (any line of text can sit there), and
 /// rows that do not count still go through `models::validate` once the
@@ -416,6 +433,7 @@ const INSERT_LAB: &str = "INSERT OR IGNORE INTO observations
 fn extract(
     conn: &Connection,
     models: &dyn ModelProvider,
+    dict: &Dictionary,
     cfg: &PipelineConfig,
     raw_id: &str,
     run_id: &str,
@@ -432,7 +450,7 @@ fn extract(
             Err(reason) => return Ok(json!({ "recognised": false, "reason": reason })),
         }
     };
-    let x = models.extract(&ocr, lang.as_deref()).context("extraction")?;
+    let x = models.extract(&ocr, lang.as_deref(), dict).context("extraction")?;
 
     let issued = x
         .report
@@ -440,6 +458,7 @@ fn extract(
         .as_deref()
         .and_then(|d| NaiveDate::parse_from_str(d, "%Y-%m-%d").ok());
     let ctx = ValidateContext {
+        dict,
         threshold: cfg.review_confidence,
         prints_flags: x.results.iter().any(|r| r.flag_as_printed.is_some()),
         has_date: issued.is_some(),
@@ -498,6 +517,10 @@ fn extract(
         // Filed because of what it shows, not because someone said so.
         details.insert("recognised_by".into(), json!("content"));
         details.insert("evidence".into(), serde_json::to_value(evidence)?);
+    }
+    if !dict.packs().is_empty() {
+        // The packs it was read with: name, version and content hash.
+        details.insert("schema_packs".into(), serde_json::to_value(dict.packs())?);
     }
     conn.execute(
         "UPDATE documents SET issued_at = ?2, provider_name = ?3, provider_id = ?4, language = ?5, title = ?6, extractor = ?7,
@@ -631,7 +654,7 @@ mod tests {
 
     fn evidence(results: Vec<LabResult>, blank: Vec<BlankRow>, kind: Option<&str>) -> Evidence {
         let x = LabExtraction { report: ReportInfo { kind: kind.map(str::to_string), ..Default::default() }, results, blank };
-        Evidence::of(&x, &ValidateContext { threshold: 0.9, prints_flags: false, has_date: true })
+        Evidence::of(&x, &ValidateContext { dict: Dictionary::builtin(), threshold: 0.9, prints_flags: false, has_date: true })
     }
 
     fn blank(name: &str, loinc: Option<&str>) -> BlankRow {
@@ -678,7 +701,7 @@ mod tests {
 
     #[test]
     fn rows_without_values_and_viewer_overlays() {
-        let glu = labs::match_name("葡萄糖", false).unwrap().0.loinc;
+        let glu = Dictionary::builtin().match_name("葡萄糖", false).unwrap().0.code.as_str();
         assert!(!evidence(vec![], vec![blank("葡萄糖", Some(glu))], Some("lab_report")).is_report(), "one name is not a table");
         let two = evidence(vec![], vec![blank("葡萄糖", Some(glu)), blank("尿酸", Some("3084-1"))], Some("lab_report"));
         assert_eq!(two.rows_without_value, 2);
@@ -691,12 +714,14 @@ mod tests {
     }
 
     /// Every report in the eval and acceptance sets (PDFs, scans, photos,
-    /// screenshots; 66 recordings) would be filed if it arrived as an upload.
+    /// screenshots; 67 recordings) would be filed if it arrived as an upload.
+    /// One of them shows only analytes a schema pack defines: it is a report
+    /// to a home with that pack, and a plain file to one without.
     #[test]
     fn every_fixture_report_passes_as_an_upload() {
         use crate::models::recorded::Recording;
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/reports");
-        let mut seen = 0;
+        let (mut seen, mut with_a_pack) = (0, 0);
         for set in ["eval", "acceptance"] {
             for entry in std::fs::read_dir(root.join(set)).unwrap() {
                 let path = entry.unwrap().path();
@@ -704,17 +729,28 @@ mod tests {
                     continue;
                 }
                 let rec: Recording = serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
-                let x = models::rules::extract(&rec.ocr, None);
-                let ctx = ValidateContext {
-                    threshold: 0.9,
-                    prints_flags: x.results.iter().any(|r| r.flag_as_printed.is_some()),
-                    has_date: x.report.issued_at.is_some(),
+                let evidence = |dict: &Dictionary| {
+                    let x = models::rules::extract(&rec.ocr, None, dict);
+                    let ctx = ValidateContext {
+                        dict,
+                        threshold: 0.9,
+                        prints_flags: x.results.iter().any(|r| r.flag_as_printed.is_some()),
+                        has_date: x.report.issued_at.is_some(),
+                    };
+                    Evidence::of(&x, &ctx)
                 };
-                let e = Evidence::of(&x, &ctx);
+                let id = rec.file.split('.').next().unwrap();
+                let dict = crate::eval::fixture_dictionary(&root.join(set), id).unwrap();
+                let e = evidence(&dict);
                 assert!(e.is_report(), "{}: {e:?}", rec.file);
+                if !dict.packs().is_empty() {
+                    let bare = evidence(Dictionary::builtin());
+                    assert!(!bare.is_report(), "{}: only its pack's analytes make it a report: {bare:?}", rec.file);
+                    with_a_pack += 1;
+                }
                 seen += 1;
             }
         }
-        assert_eq!(seen, 66);
+        assert_eq!((seen, with_a_pack), (67, 1));
     }
 }

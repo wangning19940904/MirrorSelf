@@ -49,6 +49,9 @@ System Architecture v1*, plus the multi-source demo described in
   uncertain waits in a review queue; review decisions are user ops kept in
   the vault, so they survive a deleted index. A screenshot of an imaging
   viewer becomes an imaging study on the day its overlay names.
+- **Schema packs.** A TOML file in `<home>/schema/` teaches the engine lab
+  analytes it does not know (names as printed, a LOINC or local code, units
+  and conversion factors) without a rebuild; see [Schema packs](#schema-packs).
 - **One query layer, three surfaces.** The CLI (`--json` on every read), REST
   (`/v1`, bearer token, loopback only) and MCP over stdio (12 read-only tools,
   the `mirrorself://schema` resource and 2 prompts). Every agent and API call
@@ -184,7 +187,8 @@ Dates accept `YYYY-MM-DD`, `today`, or look-backs such as `90d`, `12w`, `6m`, `1
 4. **Review.** A value goes to the queue when its confidence is below 0.9
    (`[pipeline] review_confidence`), its unit does not fit the analyte, it is
    physiologically implausible, its printed flag contradicts its printed
-   range, or its analyte has no LOINC mapping. Queued values stay out of
+   range, or its analyte is not in the dictionary (the built-in analytes
+   plus your [schema packs](#schema-packs)). Queued values stay out of
    `v_labs` and agent results until you confirm, edit or reject them.
 
 What people have is rarely the printed report. Besides a tidy table the
@@ -224,8 +228,8 @@ extractor reads:
 
 `documents.doc_type` says which it was (`checkup_report` or `imaging_study`),
 `v_documents.details` holds the rest (kind, capture, panels, rows without a
-value, the imaging study), and `v_labs.panel` is the title each row sits
-under. All of these are text as printed, so untrusted.
+value, the imaging study, the schema packs it was read with), and
+`v_labs.panel` is the title each row sits under. All of these are text as printed, so untrusted.
 
 **Uploads.** `import report` declares a file a report: it is read, and a
 problem reading it is an error. The upload page and `import auto` cannot
@@ -272,12 +276,103 @@ value and unit triples correct straight from extraction, 100% after review,
 with no wrong value skipping the queue. Re-run it with
 `mirrorself dev eval-reports fixtures/reports/eval`.
 
+## Schema packs
+
+The built-in dictionary knows the analytes of an ordinary checkup. A
+specialist panel (hormones, tumour markers, vitamins) prints names it does
+not know: those rows wait in the review queue as `unmapped_analyte`, and a
+screenshot that shows nothing else is not recognised as a report. A schema
+pack adds the missing analytes. It is a data file, not a plugin: nothing in
+it runs.
+
+Put a TOML file in `<home>/schema/` (by default `~/.mirrorself/schema/`;
+create the folder). [examples/schema/specialist-tests.toml](examples/schema/specialist-tests.toml)
+is a commented pack to start from.
+
+```toml
+name = "my-panel"
+version = "1.0.0"
+
+[[analyte]]
+code = "2986-8"                      # LOINC, or local:<slug> when there is none
+also = ["14913-8"]                   # other codes for the same analyte
+display = "Testosterone"
+display_zh = "睾酮"
+aliases = ["睾酮", "TESTO"]           # as your reports print it
+unit = "nmol/L"                      # stored in this unit next to the printed one
+other_units = { "ng/dL" = 0.03467 }  # value × factor = value in `unit`
+plausible = [0.05, 200]              # optional
+```
+
+| Key | Meaning |
+|---|---|
+| `name`, `version` | The pack's identity: lowercase letters, digits, `.`, `_`, `-` for the name; any version string. Two packs cannot share a name. |
+| `format`, `description` | Optional. `format = 1` is the only format; the description is for people. |
+| `code` | A LOINC code (its check digit is verified; that it is the right code is yours to check) or `local:<slug>`. |
+| `also` | Other codes that mean the same analyte, for example the molar variant. |
+| `display`, `display_zh` | The names shown with results. `display_zh` is optional. |
+| `aliases` | Names and abbreviations as printed. Matching ignores case, spaces, punctuation and full-width forms, and allows one misread character in a long name. The display names match too. |
+| `unit` | The unit results are stored in (`value_canonical`). `"{ratio}"` for a number printed without a unit. Required unless `qualitative`. |
+| `other_units` | Other units a report may print, each with the factor that converts a value to `unit`. |
+| `plausible` | `[low, high]` in `unit`: a value outside waits for review as a probable misread. Wide limits, not a reference range. Optional. |
+| `qualitative` | `true` for results such as 阴性 or positive. No unit. |
+| `specimen` | `"urine"` for an analyte that is matched only in a urinalysis section or under a name that starts with 尿 or urine. |
+
+Then:
+
+```bash
+./target/release/mirrorself schema
+```
+
+```bash
+./target/release/mirrorself process
+```
+
+`schema` lists the packs that loaded and the analytes each adds. `process`
+extracts every report again from the OCR already stored (no OCR runs), so
+rows that waited as unmapped are filed under the pack's codes, and uploads
+that were plain files are looked at again. The same happens after you edit
+or remove a pack: the packs' names, versions and content hashes are part of
+the version `report.extract` records (`1.2.0+packs.3f2a9c1d5e6b`), and each
+document lists the packs it was read with in `details.schema_packs`. Review
+decisions are kept, and a rebuild from the vault gives the same index for
+the same packs.
+
+What a pack can and cannot do:
+
+- It adds; it never overrides. A code or a name that a built-in analyte or
+  another pack already has is an error, as are an unknown key, a LOINC code
+  with a wrong check digit and a factor that is not a positive number. A
+  pack with an error stops every command with a message that names the file
+  and the entry, rather than running with half a dictionary.
+- It can name units the engine does not know (`ug/dL`, `kU/L`). A unit
+  nobody has named is read as a word, not a unit. In a printed table the
+  row then waits for review without its unit. In a clinic app's screenshot,
+  where the unit is glued to the number (`62.5kU/L`), the row has no
+  readable value and is not kept at all, so it never reaches the review
+  queue: naming the unit is what makes that row readable.
+- Flags and reference ranges still come only from the report. A pack has
+  nowhere to put a range or a judgment.
+- Display names from a pack appear in results and in the
+  `mirrorself://schema` resource as the pack wrote them (one line, at most
+  80 characters). Install packs you have read.
+- A running `mirrorself serve` reads the packs again the next time it
+  processes something (an upload, a sync). Restart it to apply a change at
+  once.
+
+Packs do not add document types, tables, qualitative words, layout rules or
+code; see "Not yet".
+
 ## Not yet
 
 The iOS app and sync (M3), remote MCP with OAuth 2.1 grants, scopes and
 redaction (M4), device mode (M5), Android and Huawei import (M6), a web
 console for the review queue, LLM extraction providers for lab reports,
 cloud storage adapters, FHIR and Parquet export, and vector search.
+Schema packs are the first piece of an engine that users extend; so far
+they add lab analytes and units only. Plugins that run code, packs for
+other kinds of document or their own tables, other storage backends and any
+user interface for packs are not there.
 An uploaded report is recognised by its content, but there is no way yet to
 overrule that for a whole file: a file wrongly filed as a report has its
 values rejected one by one (`mirrorself review reject`), and bytes already
@@ -300,6 +395,7 @@ crates/server   REST API (axum), upload page and MCP server (stdio)
 crates/cli      the mirrorself binary
 fixtures/       synthetic fixtures used by the tests, one folder per source
                 (checkup reports: fixtures/reports)
+examples/       a schema pack to start from (examples/schema)
 docs/           the demo plan and one guide per source and feature
 tools/          fixture generators (synthetic reports: render.swift, regenerate.sh)
 ```

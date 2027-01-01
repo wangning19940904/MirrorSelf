@@ -14,7 +14,7 @@ use mirrorself_core::error::user_error;
 use mirrorself_core::eval;
 use mirrorself_core::models::recorded::Recorded;
 use mirrorself_core::models::{apple, DocumentInput, ModelProvider, OcrDocument, OcrLine, OcrPage};
-use mirrorself_core::pipeline::report::{document_id, recognition, MAX_CANDIDATE_PAGES};
+use mirrorself_core::pipeline::report::{document_id, recognition, EXTRACT, MAX_CANDIDATE_PAGES};
 use mirrorself_core::ops::Edit;
 use mirrorself_core::query::{LabQuery, ReviewQuery, SearchQuery, UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
 use mirrorself_core::synth_report::ReportSpec;
@@ -25,7 +25,8 @@ fn fixtures(set: &str) -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/reports").join(set)
 }
 
-fn new_app() -> (tempfile::TempDir, App) {
+/// An initialized home that replays recorded OCR, not opened yet.
+fn new_home() -> (tempfile::TempDir, Home) {
     let dir = tempfile::tempdir().unwrap();
     let home = Home::new(dir.path().join("home"));
     App::init(&home, "server", None).unwrap();
@@ -33,7 +34,40 @@ fn new_app() -> (tempfile::TempDir, App) {
     let mut config = Config::load(&home).unwrap();
     config.ocr.provider = Some(format!("recorded:{}", fixtures("acceptance").display()));
     config.save(&home).unwrap();
+    (dir, home)
+}
+
+fn new_app() -> (tempfile::TempDir, App) {
+    let (dir, home) = new_home();
     (dir, App::open(home).unwrap())
+}
+
+/// The one acceptance fixture whose analytes no built-in covers, and the
+/// schema pack (invented analytes) it is read with.
+const PACK_FILE: &str = "zh-pack-2026.screenshot-p1.jpg";
+
+fn fixture_pack() -> String {
+    std::fs::read_to_string(fixtures("acceptance").join("zh-pack-2026.schema.toml")).unwrap()
+}
+
+/// Puts a schema pack into a home, as a user would: a file in `schema/`.
+fn install_pack(home: &Home, text: &str) {
+    std::fs::create_dir_all(home.schema_dir()).unwrap();
+    std::fs::write(home.schema_dir().join("invented.toml"), text).unwrap();
+}
+
+/// A home that has the fixture's schema pack.
+fn new_app_with_pack() -> (tempfile::TempDir, App) {
+    let (dir, home) = new_home();
+    install_pack(&home, &fixture_pack());
+    (dir, App::open(home).unwrap())
+}
+
+/// Closes the app and opens its home again, as the next command would.
+fn reopen(app: App) -> App {
+    let home = app.home().clone();
+    drop(app);
+    App::open(home).unwrap()
 }
 
 fn spec(id: &str) -> ReportSpec {
@@ -481,7 +515,7 @@ fn m2_migration_keeps_v1_data_and_view_columns() {
         )
         .unwrap();
     }
-    let conn = mirrorself_core::db::open(&path, &keys).unwrap();
+    let conn = mirrorself_core::db::open(&path, &keys, mirrorself_core::labs::Dictionary::builtin()).unwrap();
     let version: i64 = conn.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
     assert_eq!(version as usize, mirrorself_core::db::schema_version());
     let kept: (f64, String) = conn
@@ -859,6 +893,8 @@ fn an_upload_yields_the_same_values_as_a_declared_report() {
         .unwrap()
         .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
         .filter(|n| n.ends_with(".pdf") || n.ends_with(".jpg"))
+        // A home without schema packs: the fixture that needs one has its own tests.
+        .filter(|n| n != PACK_FILE)
         .collect();
     files.sort();
     assert!(files.len() >= 15, "{files:?}");
@@ -876,6 +912,303 @@ fn an_upload_yields_the_same_values_as_a_declared_report() {
     assert!(accepted.as_array().unwrap().len() >= 130 && !waiting.is_empty());
     assert_eq!((accepted, waiting), rows(&declared));
     assert_eq!(count(&uploaded, "SELECT count(*) FROM documents"), files.len() as i64);
+}
+
+/// Lab rows of one document as (code, status, review reasons), in page order.
+fn rows_of(app: &App, document: &str) -> Vec<(String, String, Vec<String>)> {
+    let queue = app.query().review_queue(&ReviewQuery { all: true, document: Some(document.into()), ..Default::default() }).unwrap();
+    let mut rows: Vec<(String, String, Vec<String>)> = queue["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| {
+            let reasons = i["reasons"].as_array().unwrap().iter().map(|r| r.as_str().unwrap().to_string()).collect();
+            (i["code"].as_str().unwrap().to_string(), i["status"].as_str().unwrap().to_string(), reasons)
+        })
+        .collect();
+    rows.extend(by_code(&labs(app), document).into_iter().filter(|(_, r)| r["verified"] == true).map(|(code, _)| (code, "confirmed".to_string(), Vec::new())));
+    rows.sort();
+    rows
+}
+
+/// The version `report.extract` recorded for a raw object's run.
+fn extract_version(app: &App, raw_id: &str) -> String {
+    app.conn()
+        .query_row("SELECT version FROM processor_runs WHERE processor = 'report.extract' AND raw_id = ?1", [raw_id], |r| r.get(0))
+        .unwrap()
+}
+
+/// Without its schema pack, a report of analytes no built-in covers is read
+/// as far as the engine can: the rows wait for review, unmapped, and the
+/// one whose value is glued to a unit the engine has never seen (`62.5kU/L`)
+/// has no readable value and is not a row at all. Uploaded, the screenshot
+/// is just an image.
+#[test]
+fn without_a_schema_pack_unknown_analytes_wait_unmapped() {
+    let (_dir, app) = new_app();
+    let doc = import(&app, PACK_FILE, Lang::Zh);
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!((&d["issued_at"], &d["results"], &d["pending_review"]), (&json!("2026-05-14"), &json!(0), &json!(3)));
+    assert!(d["details"]["schema_packs"].is_null());
+    let unmapped = |code: &str| (code.to_string(), "pending".to_string(), vec!["unmapped_analyte".to_string(), "low_confidence".to_string()]);
+    assert_eq!(rows_of(&app, &doc), [unmapped("local:江畔酶jpe"), unmapped("local:远山抗体ysk"), unmapped("local:青松因子qsf")]);
+    assert!(labs(&app).is_empty(), "nothing reaches v_labs");
+    let raw: String = app.conn().query_row("SELECT raw_id FROM documents WHERE id = ?1", [&doc], |r| r.get(0)).unwrap();
+    assert_eq!(extract_version(&app, &raw), EXTRACT.version, "no packs, nothing added to the version");
+
+    // The same bytes as an upload: nothing in them says "report" to this home.
+    let (_other, app) = new_app();
+    let raw = upload_fixture(&app, PACK_FILE);
+    assert_eq!(recognition(app.conn(), &raw).unwrap(), Some(json!({ "recognised": false, "reason": "not_a_report" })));
+    assert_eq!((count(&app, "SELECT count(*) FROM documents"), count(&app, "SELECT count(*) FROM observations")), (0, 0));
+}
+
+/// With the pack in `<home>/schema/`, the same file extracts completely:
+/// every row under the pack's code, in the pack's canonical unit, with the
+/// pack's display names, and the document names the pack it was read with.
+#[test]
+fn a_schema_pack_teaches_the_engine_new_analytes() {
+    let (_dir, app) = new_app_with_pack();
+    let dict = app.dictionary();
+    let pack = &dict.packs()[0];
+    assert_eq!((pack.name.as_str(), pack.version.as_str(), pack.analytes), ("fixture-invented", "1.0.0", 4));
+    let doc = import(&app, PACK_FILE, Lang::Zh);
+    assert_matches_spec(&app, &spec("zh-pack-2026"), PACK_FILE, &doc);
+
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!((&d["results"], &d["pending_review"]), (&json!(4), &json!(0)));
+    assert_eq!(d["details"]["panels"], json!(["专项检测一号(QSF,YSP,JPE,YSK)"]));
+    assert_eq!(d["details"]["schema_packs"], json!([{ "name": "fixture-invented", "version": "1.0.0", "sha256": pack.sha256 }]));
+
+    let results = labs(&app);
+    let got = by_code(&results, &doc);
+    // Printed in ng/mL; the pack's canonical unit is nmol/L (× 2.5).
+    let qsf = got["local:qingsong-factor"];
+    assert_eq!((qsf["code_system"].as_str(), qsf["display"].as_str(), qsf["display_zh"].as_str()), (Some("local"), Some("Qingsong factor (invented)"), Some("青松因子")));
+    assert_eq!((qsf["value"].as_f64(), qsf["unit"].as_str(), qsf["unit_canonical"].as_str()), (Some(18.4), Some("ng/mL"), Some("nmol/L")));
+    assert!((qsf["value_canonical"].as_f64().unwrap() - 46.0).abs() < 1e-9);
+    assert_eq!((qsf["analyte_name_as_printed"].as_str(), qsf["status"].as_str(), qsf["confidence"].as_f64()), (Some("青松因子 QSF"), Some("auto"), Some(1.0)));
+    // A unit the pack adds: read glued to the number, and whatever its case.
+    let ysp = got["local:yunshan-peptide"];
+    assert_eq!((ysp["value"].as_f64(), ysp["unit"].as_str(), ysp["unit_canonical"].as_str(), ysp["value_canonical"].as_f64()), (Some(62.5), Some("kU/L"), Some("kU/L"), Some(62.5)));
+    // The flag and the range are the report's own, as for any analyte.
+    let jpe = got["local:jiangpan-enzyme"];
+    assert_eq!((jpe["flag_as_printed"].as_str(), jpe["vs_printed_range"].as_str(), jpe["ref_text_as_printed"].as_str()), (Some("↑"), Some("above"), Some("20-110")));
+    let ysk = got["local:yuanshan-antibody"];
+    assert_eq!((ysk["value_text"].as_str(), ysk["unit"].as_str(), ysk["unit_canonical"].as_str()), (Some("阴性"), None, None));
+
+    // The pack's names and codes work wherever an analyte is named.
+    let q = app.query();
+    for name in ["青松因子", "QSF", "local:qingsong-factor", "Qingsong factor (invented)"] {
+        let found = q.lab_results(&LabQuery { analyte: Some(name.into()), ..Default::default() }).unwrap();
+        assert_eq!((found["count"].as_i64(), found["results"][0]["code"].as_str()), (Some(1), Some("local:qingsong-factor")), "{name}");
+    }
+    let compared = q.lab_comparison(Some("云杉肽")).unwrap();
+    assert_eq!((compared["count"].as_i64(), compared["analytes"][0]["display"].as_str()), (Some(1), Some("Yunshan peptide (invented)")));
+    let hits = q.search(&SearchQuery { query: "江畔酶".into(), kinds: vec!["analyte".into()], ..Default::default() }).unwrap();
+    assert_eq!((hits["count"].as_i64(), hits["results"][0]["id"].as_str()), (Some(1), Some("local:jiangpan-enzyme")), "{hits}");
+    let codes = q.run_sql("SELECT code, code_system, display_zh, unit FROM v_codes WHERE code LIKE 'local:%' ORDER BY code").unwrap();
+    assert_eq!(
+        codes["rows"],
+        json!([
+            ["local:jiangpan-enzyme", "local", "江畔酶", "U/L"],
+            ["local:qingsong-factor", "local", "青松因子", "nmol/L"],
+            ["local:yuanshan-antibody", "local", "远山抗体", ""],
+            ["local:yunshan-peptide", "local", "云杉肽", "kU/L"],
+        ])
+    );
+    let schema = q.schema_doc().unwrap();
+    assert!(schema.contains("## Lab analytes from schema packs") && schema.contains("| local:yunshan-peptide | Yunshan peptide (invented) | 云杉肽 | kU/L | fixture-invented |"));
+    // A built-in is still a built-in: the pack added, it did not replace.
+    assert_eq!(q.lab_comparison(Some("LDL-C")).unwrap()["count"], 0);
+    assert_eq!(dict.resolve("LDL-C").map(|a| (a.code.as_str(), a.pack.is_none())), Some(("13457-7", true)));
+
+    // In review, a row can be given a pack's code (the value is then
+    // converted like any other); a local code no pack defines is refused.
+    let quirks = import(&app, "zh-quirks-2023.pdf", Lang::Zh);
+    let queue = app.query().review_queue(&ReviewQuery { document: Some(quirks.clone()), ..Default::default() }).unwrap();
+    let unmapped = queue["items"].as_array().unwrap().iter().find(|i| i["code_system"] == "local").unwrap();
+    assert_eq!(unmapped["analyte_name_as_printed"], "幽门螺杆菌抗体(Hp-IgG)");
+    let id = unmapped["id"].as_str().unwrap();
+    let err = app.review(id, Decision::Edit(Edit { loinc: Some("local:nobody-defines-this".into()), ..Default::default() }), "test").unwrap_err();
+    assert!(matches!(user_error(&err), Some(UserError::Invalid(_))), "{err:#}");
+    let edit = Edit { loinc: Some("local:qingsong-factor".into()), unit: Some("ng/ml".into()), ..Default::default() };
+    let edited = app.review(id, Decision::Edit(edit), "test").unwrap();
+    assert_eq!((edited["code_system"].as_str(), edited["code"].as_str(), edited["unit"].as_str()), (Some("local"), Some("local:qingsong-factor"), Some("ng/mL")));
+    let results = labs(&app);
+    let row = by_code(&results, &quirks)["local:qingsong-factor"];
+    assert_eq!((row["value"].as_f64(), row["value_canonical"].as_f64(), row["unit_canonical"].as_str()), (Some(12.5), Some(31.25), Some("nmol/L")));
+}
+
+/// A pack also takes effect in a home that has no reports yet: its
+/// analytes are in the code list at once, and in search after the next
+/// `process`, which runs only the stages that read the dictionary's data.
+#[test]
+fn a_schema_pack_in_a_home_without_reports() {
+    let (_dir, app) = new_app();
+    app.process(false).unwrap();
+    assert!(app.process(false).unwrap().runs.is_empty());
+    let search = |app: &App| {
+        let q = SearchQuery { query: "远山抗体".into(), kinds: vec!["analyte".into()], ..Default::default() };
+        app.query().search(&q).unwrap()["count"].as_i64().unwrap()
+    };
+    assert_eq!(search(&app), 0);
+
+    install_pack(app.home(), &fixture_pack());
+    let app = reopen(app);
+    assert_eq!(count(&app, "SELECT count(*) FROM codes WHERE code_system = 'local' AND category_id = 'labs'"), 4);
+    let report = app.process(false).unwrap();
+    assert!(!report.runs.is_empty() && report.runs.iter().all(|r| r.raw_id.is_none()), "nothing to extract, stages to refresh");
+    let versions: BTreeMap<&str, &str> = report.runs.iter().map(|r| (r.processor.as_str(), r.version.as_str())).collect();
+    let signature = app.dictionary().signature().unwrap();
+    assert_eq!(versions["report.index"], format!("1.0.0+{signature}"));
+    assert_eq!(versions["index.search"], "1.1.0", "a stage that reads no pack data keeps its plain version");
+    assert_eq!(search(&app), 1);
+    assert!(app.process(false).unwrap().runs.is_empty());
+}
+
+/// One screenshot that shows only a pack's analytes, sent without saying
+/// what it is, is recognised as a report by a home that has the pack, with
+/// the same values as when it is declared.
+#[test]
+fn an_upload_of_only_pack_analytes_is_recognised_as_a_report() {
+    let (_dir, app) = new_app_with_pack();
+    let raw = upload_fixture(&app, PACK_FILE);
+    let doc = document_id(&raw);
+    let kind: String = app.conn().query_row("SELECT kind FROM raw_objects WHERE id = ?1", [&raw], |r| r.get(0)).unwrap();
+    assert_eq!(kind, "file_image");
+    assert_eq!(
+        recognition(app.conn(), &raw).unwrap(),
+        Some(json!({
+            "recognised": true, "as": "checkup_report", "document_id": doc, "issued_at": "2026-05-14",
+            "results": 4, "pending_review": 0, "rows_without_value": 0,
+        }))
+    );
+    assert_matches_spec(&app, &spec("zh-pack-2026"), PACK_FILE, &doc);
+    let d = app.query().document(&doc, false).unwrap();
+    assert_eq!(d["title"], "Checkup report · 专项检测一号(QSF,YSP,JPE,YSK) · 2026-05-14");
+    assert_eq!((&d["details"]["recognised_by"], &d["details"]["capture"]), (&json!("content"), &json!("screenshot")));
+    assert_eq!(d["details"]["evidence"], json!({ "imaging_overlay": false, "lab_rows": 4, "anchored_rows": 4, "rows_without_value": 0 }));
+    assert_eq!(d["details"]["schema_packs"][0]["name"], "fixture-invented");
+    assert_eq!(count(&app, "SELECT count(*) FROM events WHERE type = 'checkup' AND local_date = '2026-05-14'"), 1);
+
+    // The pack changes nothing for a file it has no names for: the other
+    // fixtures read the same with it loaded.
+    let other = upload_fixture(&app, "zh-app-2025.screenshot-p1.jpg");
+    assert_matches_spec(&app, &spec("zh-app-2025"), "zh-app-2025.screenshot-p1.jpg", &document_id(&other));
+}
+
+/// Adding, editing or removing a pack makes the next `process` extract
+/// again from the OCR already stored, like a processor version bump;
+/// review decisions carry over; and a rebuild from the vault gives the same
+/// index for the same packs.
+#[test]
+fn editing_a_schema_pack_re_extracts_and_rebuilds_identically() {
+    let (_dir, app) = new_app();
+    let doc = import(&app, PACK_FILE, Lang::Zh);
+    let kidney = import(&app, "zh-app-2025.screenshot-p1.jpg", Lang::Zh);
+    let raw: String = app.conn().query_row("SELECT raw_id FROM documents WHERE id = ?1", [&doc], |r| r.get(0)).unwrap();
+    // The user works with what there is: confirms one unmapped row.
+    let jpe = app.query().review_queue(&ReviewQuery { document: Some(doc.clone()), ..Default::default() }).unwrap()["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["code"] == "local:江畔酶jpe")
+        .map(|i| i["id"].as_str().unwrap().to_string())
+        .unwrap();
+    app.review(&jpe, Decision::Confirm, "test").unwrap();
+    let without_pack = snapshot(&app);
+    let ocr_runs = |app: &App| -> Vec<(String, String)> {
+        app.conn()
+            .prepare("SELECT id, finished_at FROM processor_runs WHERE processor = 'report.ocr' ORDER BY id")
+            .unwrap()
+            .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    let ocr_before = ocr_runs(&app);
+
+    // The pack arrives. The next process extracts again; OCR does not run.
+    install_pack(app.home(), &fixture_pack());
+    let app = reopen(app);
+    let signature = app.dictionary().signature().unwrap();
+    let report = app.process(false).unwrap();
+    assert!(report.errors().next().is_none());
+    let ran: Vec<(&str, &str)> = report.runs.iter().filter(|r| r.raw_id.is_some()).map(|r| (r.processor.as_str(), r.version.as_str())).collect();
+    let version = format!("{}+{signature}", EXTRACT.version);
+    assert_eq!(ran, [("report.extract", version.as_str()), ("report.extract", version.as_str())], "both reports, extraction only");
+    assert_eq!(ocr_runs(&app), ocr_before, "the stored OCR was read again, not redone");
+    assert_eq!(extract_version(&app, &raw), version);
+    assert_matches_spec(&app, &spec("zh-pack-2026"), PACK_FILE, &doc);
+    assert_matches_spec(&app, &spec("zh-app-2025"), "zh-app-2025.screenshot-p1.jpg", &kidney);
+    // The row the user confirmed is the pack's analyte now, and still confirmed.
+    let auto = |code: &str| (code.to_string(), "auto".to_string(), Vec::new());
+    assert_eq!(
+        rows_of(&app, &doc),
+        [
+            ("local:jiangpan-enzyme".to_string(), "confirmed".to_string(), Vec::new()),
+            auto("local:qingsong-factor"),
+            auto("local:yuanshan-antibody"),
+            auto("local:yunshan-peptide"),
+        ]
+    );
+    assert!(app.process(false).unwrap().runs.is_empty(), "nothing changed, nothing runs");
+
+    // A rebuild, and a rebuild after the index was deleted, give the same index.
+    let with_pack = snapshot(&app);
+    assert_ne!(with_pack, without_pack);
+    app.process(true).unwrap();
+    assert_eq!(snapshot(&app), with_pack);
+    let home = app.home().clone();
+    drop(app);
+    for suffix in ["", "-wal", "-shm"] {
+        let _ = std::fs::remove_file(format!("{}{suffix}", home.index_path().display()));
+    }
+    let app = App::open(home).unwrap();
+    let report = app.process(true).unwrap();
+    assert!(report.errors().next().is_none());
+    assert_eq!(snapshot(&app), with_pack);
+
+    // An edit to the pack (a new factor, a new version) is picked up the
+    // same way, also by a home that stays open, as a server's does.
+    install_pack(app.home(), &fixture_pack().replace("\"ng/mL\" = 2.5", "\"ng/mL\" = 3").replace("version = \"1.0.0\"", "version = \"1.0.1\""));
+    assert_eq!(app.dictionary().signature().unwrap(), signature, "not read again until the next process");
+    let report = app.process(false).unwrap();
+    assert_ne!(app.dictionary().signature().unwrap(), signature);
+    assert_eq!(report.runs.iter().filter(|r| r.raw_id.is_some()).count(), 2);
+    let results = labs(&app);
+    let qsf = by_code(&results, &doc)["local:qingsong-factor"];
+    assert!((qsf["value_canonical"].as_f64().unwrap() - 55.2).abs() < 1e-9, "{qsf}");
+    assert_eq!(app.query().document(&doc, false).unwrap()["details"]["schema_packs"][0]["version"], "1.0.1");
+
+    // A pack that does not validate stops the run and says where: the open
+    // home refuses to process (and keeps answering with the dictionary it
+    // has), and the home does not open again until the pack is fixed.
+    install_pack(app.home(), &fixture_pack().replace("local:yunshan-peptide", "13457-7"));
+    let home = app.home().clone();
+    let clash = format!(
+        "schema pack {}: analyte 2 (13457-7): code 13457-7 is already the built-in analyte 13457-7 (LDL cholesterol)",
+        home.schema_dir().join("invented.toml").display()
+    );
+    let before = snapshot(&app);
+    let err = app.process(false).expect_err("a clash with a built-in");
+    assert!(matches!(user_error(&err), Some(UserError::Invalid(_))));
+    assert_eq!(err.to_string(), clash);
+    assert_eq!(snapshot(&app), before);
+    assert_eq!(app.query().lab_results(&LabQuery { analyte: Some("云杉肽".into()), ..Default::default() }).unwrap()["count"], 1);
+    drop(app);
+    let err = App::open(home.clone()).err().expect("a clash with a built-in");
+    assert!(matches!(user_error(&err), Some(UserError::Invalid(_))));
+    assert_eq!(err.to_string(), clash);
+
+    // Without the pack again, the index is what it was before the pack.
+    std::fs::remove_file(home.schema_dir().join("invented.toml")).unwrap();
+    let app = App::open(home).unwrap();
+    let report = app.process(false).unwrap();
+    assert_eq!(report.runs.iter().filter(|r| r.raw_id.is_some()).map(|r| r.version.as_str()).collect::<Vec<_>>(), [EXTRACT.version, EXTRACT.version]);
+    assert_eq!(snapshot(&app), without_pack);
+    assert_eq!(count(&app, "SELECT count(*) FROM codes WHERE code LIKE 'local:%'"), 0, "the pack's codes left with it");
 }
 
 /// OCR that answers from a script: rows of cells for the files it knows,

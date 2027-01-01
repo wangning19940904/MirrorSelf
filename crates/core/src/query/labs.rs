@@ -14,7 +14,7 @@ use serde_json::{json, Value};
 
 use super::{parse_json, LabQuery, QueryService};
 use crate::error::not_found;
-use crate::labs;
+use crate::labs::Dictionary;
 use crate::time::DateRange;
 
 pub const UNTRUSTED_OPEN: &str = "<untrusted-document-text>";
@@ -98,12 +98,13 @@ fn lab_json(r: &Row<'_>) -> rusqlite::Result<Value> {
     }))
 }
 
-/// The analyte filter as SQL parameters: resolved LOINC code, or free text.
-fn analyte_filter(analyte: Option<&str>) -> (Option<String>, Option<String>) {
+/// The analyte filter as SQL parameters: the code it resolves to in the
+/// dictionary, or free text.
+fn analyte_filter(dict: &Dictionary, analyte: Option<&str>) -> (Option<String>, Option<String>) {
     match analyte.map(str::trim).filter(|a| !a.is_empty()) {
         None => (None, None),
-        Some(a) => match labs::resolve(a) {
-            Some(found) => (Some(found.loinc.to_string()), None),
+        Some(a) => match dict.resolve(a) {
+            Some(found) => (Some(found.code.clone()), None),
             None => (None, Some(a.to_string())),
         },
     }
@@ -121,7 +122,7 @@ impl QueryService<'_> {
     /// Lab results from checkup reports, newest first.
     pub fn lab_results(&self, q: &LabQuery) -> Result<Value> {
         let range = DateRange::parse(q.from.as_deref(), q.to.as_deref(), self.today)?;
-        let (code, text) = analyte_filter(q.analyte.as_deref());
+        let (code, text) = analyte_filter(&self.dict, q.analyte.as_deref());
         let sql = format!(
             "SELECT {LAB_COLUMNS} FROM v_labs
              WHERE (?1 IS NULL OR code = ?1)
@@ -152,7 +153,7 @@ impl QueryService<'_> {
     /// own report's printed range and flag. The same value read from two
     /// copies of one report (a PDF and a photo) counts once.
     pub fn lab_comparison(&self, analyte: Option<&str>) -> Result<Value> {
-        let (code, text) = analyte_filter(analyte);
+        let (code, text) = analyte_filter(&self.dict, analyte);
         let rows: Vec<Value> = self
             .conn
             .prepare(&format!(
@@ -194,7 +195,7 @@ impl QueryService<'_> {
                 }));
             }
             let first = &points[0];
-            let display = labs::by_loinc(&code).map(|a| (a.display, a.display_zh, a.unit));
+            let display = self.dict.by_code(&code).map(|a| (a.display.as_str(), a.display_zh.as_deref(), a.unit.as_str()));
             let mut units: Vec<&Value> = points.iter().map(|p| &p["unit"]).collect();
             units.dedup();
             let canonical: Vec<(&Value, f64)> = points

@@ -1,6 +1,10 @@
 //! Extraction eval (architecture §13, M2 acceptance): scores analyte, value
 //! and unit accuracy against synthetic reports with known truth.
 //!
+//! A spec whose analytes come from a schema pack has that pack next to it
+//! (`<spec id>.schema.toml`) and is read with it ([`fixture_dictionary`]);
+//! every other spec is read with the built-in dictionary alone.
+//!
 //! "After review" counts a value as correct when it was extracted correctly
 //! or routed to the review queue, where the user sees and fixes it. A wrong
 //! value that skipped the queue (`unflagged_errors`) is the failure that
@@ -13,7 +17,7 @@ use anyhow::{Context, Result};
 use serde::Serialize;
 
 use crate::importers::report;
-use crate::labs;
+use crate::labs::{self, Dictionary, Pack};
 use crate::models::recorded::Recording;
 use crate::models::{rules, validate, DocumentInput, LabExtraction, LabResult, ModelProvider, OcrDocument, ValidateContext};
 use crate::synth_report::{ReportSpec, RowSpec, Variant};
@@ -77,19 +81,32 @@ fn same_value(r: &LabResult, row: &RowSpec) -> bool {
     }
 }
 
-fn same_unit(r: &LabResult, row: &RowSpec) -> bool {
+fn same_unit(r: &LabResult, row: &RowSpec, dict: &Dictionary) -> bool {
     let unit = r.unit.as_deref().map(str::trim).filter(|u| !u.is_empty());
     match (&row.truth.unit, unit) {
         (None, None) => true,
-        (Some(t), Some(u)) => labs::normalize_unit(u) == Some(t.as_str()),
+        (Some(t), Some(u)) => dict.normalize_unit(u) == Some(t.as_str()),
         _ => false,
     }
 }
 
-/// Scores one rendered file. `threshold` is the review confidence threshold.
-pub fn score(spec: &ReportSpec, variant: &Variant, x: &LabExtraction, threshold: f64) -> DocScore {
+/// The dictionary a fixture spec is read with: the built-ins, plus the
+/// schema pack `<id>.schema.toml` when one sits next to the spec.
+pub fn fixture_dictionary(dir: &Path, id: &str) -> Result<Dictionary> {
+    let pack = dir.join(format!("{id}.schema.toml"));
+    if pack.is_file() {
+        Dictionary::with_packs(vec![Pack::read(&pack)?])
+    } else {
+        Ok(Dictionary::builtin().clone())
+    }
+}
+
+/// Scores one rendered file. `threshold` is the review confidence
+/// threshold; `dict` is the dictionary the file was extracted with.
+pub fn score(spec: &ReportSpec, variant: &Variant, x: &LabExtraction, threshold: f64, dict: &Dictionary) -> DocScore {
     let expected = spec.expected(variant);
     let ctx = ValidateContext {
+        dict,
         threshold,
         prints_flags: x.results.iter().any(|r| r.flag_as_printed.is_some()),
         has_date: x.report.issued_at.is_some(),
@@ -140,7 +157,7 @@ pub fn score(spec: &ReportSpec, variant: &Variant, x: &LabExtraction, threshold:
         };
         used[i] = true;
         s.found += 1;
-        let ok = same_value(r, row) && same_unit(r, row);
+        let ok = same_value(r, row) && same_unit(r, row, dict);
         if ok {
             s.correct += 1;
         }
@@ -215,6 +232,7 @@ pub fn load_specs(dir: &Path) -> Result<Vec<ReportSpec>> {
 pub fn run_dir(dir: &Path, live: Option<&dyn ModelProvider>, threshold: f64) -> Result<(Vec<DocScore>, Summary)> {
     let mut scores = Vec::new();
     for spec in load_specs(dir)? {
+        let dict = fixture_dictionary(dir, &spec.id)?;
         for v in spec.variants() {
             let ocr: OcrDocument = match live {
                 Some(p) => {
@@ -229,10 +247,10 @@ pub fn run_dir(dir: &Path, live: Option<&dyn ModelProvider>, threshold: f64) -> 
                 }
             };
             let x = match live {
-                Some(p) => p.extract(&ocr, Some(&spec.language))?,
-                None => rules::extract(&ocr, Some(&spec.language)),
+                Some(p) => p.extract(&ocr, Some(&spec.language), &dict)?,
+                None => rules::extract(&ocr, Some(&spec.language), &dict),
             };
-            scores.push(score(&spec, &v, &x, threshold));
+            scores.push(score(&spec, &v, &x, threshold, &dict));
         }
     }
     let summary = summarize(&scores);

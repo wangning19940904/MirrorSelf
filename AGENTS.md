@@ -60,6 +60,11 @@ development package.
   (`*.ocr.json`). After changing a spec, the renderer or the Swift OCR helper,
   run `tools/report-fixtures/regenerate.sh` on a Mac and commit the results.
   The eval set keeps only specs and recordings; its renders are git-ignored.
+  Recordings follow the macOS that made them: for one new or changed spec,
+  regenerate that spec alone (`SPEC=<id> tools/report-fixtures/regenerate.sh
+  acceptance`). A spec whose analytes come from a schema pack keeps the pack
+  next to it as `<id>.schema.toml`; the eval and the tests read it with
+  that pack and without.
 - A file is a report in one of two ways: `import report` declares it (raw
   kind `checkup_report`), or an upload keeps its generic kind (`file_pdf`,
   `file_image`) and `report.ocr`/`report.extract` read it as a candidate and
@@ -77,6 +82,24 @@ development package.
   returns goes through `models::validate`, which decides what waits for
   review. Extraction rules: `models/rules.rs`; analytes, LOINC codes and units:
   `labs.rs` (check digits are tested).
+- Lab names, codes and units are looked up through one `labs::Dictionary`:
+  the built-in table plus the home's schema packs (`<home>/schema/*.toml`,
+  `labs/packs.rs`). Take it from the context you are given (`RawCtx::labs`,
+  `ValidateContext::dict`, `App::dictionary`); `Dictionary::builtin()` is for
+  tests and for code with no home open. The built-in table is private on
+  purpose.
+- A schema pack is data. It is parsed with unknown keys refused, checked on
+  load by the code the built-in table is tested with, and a clash with a
+  built-in or another pack is an error, never an override. Nothing from a
+  pack is executed, used to pick a tool or put in a tool description. When
+  the format changes, change `examples/schema/`, the README section and the
+  tests in `labs/packs.rs` with it, and add a `format` number if old packs
+  would read differently.
+- A processor or stage that reads the dictionary says so in its source's
+  `Source::data`. The packs' signature then becomes part of the version
+  recorded with each run (`1.2.0+packs.<hash>`), so a pack edit re-runs it
+  like a version bump and a rebuild stays identical for the same packs.
+  Never bump a processor's version for a pack change.
 - User decisions are ops (`ops.rs`): stored in the vault and `ops_log`,
   replayed by the `ops.replay` stage. Never write review state anywhere else.
 - All reads by agents and API clients go through `mirrorself_server::tools::call`,

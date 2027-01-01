@@ -1,0 +1,106 @@
+{
+  "id": "zh-pack-2026",
+  "language": "zh",
+  "provider": "示例互联网医院（示例）",
+  "title": "报告详情",
+  "header": [
+    "当前就诊人",
+    "测试用户 | 8000000001"
+  ],
+  "columns": [
+    {
+      "key": "name",
+      "label": "项目名称",
+      "x": 238.0
+    },
+    {
+      "key": "range",
+      "label": "参考值",
+      "x": 530.0
+    },
+    {
+      "key": "value",
+      "label": "检验值",
+      "x": 820.0
+    }
+  ],
+  "pages": [
+    {
+      "sections": [
+        {
+          "title": "专项检测一号(QSF,YSP,JPE,YSK)",
+          "rows": [
+            {
+              "name": "青松因子 QSF",
+              "value": "18.4",
+              "unit": "ng/mL",
+              "range": "10.00-30.00",
+              "truth": {
+                "loinc": "local:qingsong-factor",
+                "value": 18.4,
+                "value_text": null,
+                "unit": "ng/mL",
+                "ref_low": 10.0,
+                "ref_high": 30.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "云杉肽 YSP",
+              "value": "62.5",
+              "unit": "kU/L",
+              "range": "0.00-100.00",
+              "truth": {
+                "loinc": "local:yunshan-peptide",
+                "value": 62.5,
+                "value_text": null,
+                "unit": "kU/L",
+                "ref_low": 0.0,
+                "ref_high": 100.0,
+                "flag": null
+              }
+            },
+            {
+              "name": "江畔酶 JPE",
+              "value": "128",
+              "flag": "↑",
+              "unit": "U/L",
+              "range": "20-110",
+              "truth": {
+                "loinc": "local:jiangpan-enzyme",
+                "value": 128.0,
+                "value_text": null,
+                "unit": "U/L",
+                "ref_low": 20.0,
+                "ref_high": 110.0,
+                "flag": "↑"
+              }
+            },
+            {
+              "name": "远山抗体 YSK",
+              "value": "阴性",
+              "range": "阴性",
+              "truth": {
+                "loinc": "local:yuanshan-antibody",
+                "value": null,
+                "value_text": "阴性",
+                "unit": null,
+                "ref_low": null,
+                "ref_high": null,
+                "flag": null
+              }
+            }
+          ]
+        }
+      ],
+      "notes": [
+        "2026-05-14"
+      ]
+    }
+  ],
+  "outputs": [
+    "screenshot"
+  ],
+  "issued_at": "2026-05-14",
+  "clock": "09:42"
+}

@@ -3,8 +3,9 @@
 //!
 //! Words are grouped into rows (correcting the small rotation of a phone
 //! photo), each row is read as name, value, flag, unit and reference range
-//! in whatever order the report prints them, and names map to LOINC through
-//! [`crate::labs`]. Confidence is the weakest of the row's parts: a value
+//! in whatever order the report prints them, and names map to codes through
+//! the lab [`Dictionary`] (the built-ins plus the home's schema packs), which
+//! also says what counts as a unit. Confidence is the weakest of the row's parts: a value
 //! from a PDF text layer is exact; a value read by OCR is trusted when the
 //! second, English-only recognition pass read the same number.
 //!
@@ -22,7 +23,7 @@
 use chrono::NaiveDate;
 
 use super::{BlankRow, ImagingStudy, LabExtraction, LabResult, OcrDocument, OcrLine, OcrPage, ReportInfo};
-use crate::labs::{self, Analyte, NameMatch, RefRange};
+use crate::labs::{self, Analyte, Dictionary, NameMatch, RefRange};
 
 #[derive(Debug, Clone)]
 struct Cell {
@@ -102,7 +103,7 @@ enum Specimen {
     Other,
 }
 
-pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
+pub fn extract(ocr: &OcrDocument, lang: Option<&str>, dict: &Dictionary) -> LabExtraction {
     let mut results = Vec::new();
     // Rows without a value, each with its place among all rows read, and
     // the same place for every result: OCR may make something up for one
@@ -137,7 +138,7 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
         table.panel = None;
         table.visits = None;
         let mut loose_title: Option<String> = None;
-        for row in &group_rows(line_cells(&page.lines)) {
+        for row in &group_rows(line_cells(&page.lines), dict) {
             let text = row.iter().map(|c| c.text.as_str()).collect::<Vec<_>>().join(" ");
             for ch in text.chars() {
                 if is_cjk(ch) {
@@ -146,7 +147,7 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
                     latin += 1;
                 }
             }
-            let parsed = parse_row(row, &table);
+            let parsed = parse_row(row, &table, dict);
             // The header of a comparison table holds an earlier visit's date
             // too; only this visit's counts, as the day of the examination.
             match &parsed {
@@ -183,7 +184,7 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
                     table.panel = Some(title);
                 }
                 Row::Result(r) => {
-                    let built = build(&r, page, &alt, exact, &table);
+                    let built = build(&r, page, &alt, exact, &table, dict);
                     // A title counts as a panel once a known analyte sits
                     // under it; anything else may be a line of prose.
                     let known = match &built {
@@ -207,7 +208,7 @@ pub fn extract(ocr: &OcrDocument, lang: Option<&str>) -> LabExtraction {
                         None => {}
                     }
                 }
-                Row::Other => loose_title = leading_title(row),
+                Row::Other => loose_title = leading_title(row, dict),
             }
         }
     }
@@ -319,7 +320,7 @@ fn union(a: &[f64; 4], b: &[f64; 4]) -> [f64; 4] {
 /// (in another column), every line level with the upper one continues in a
 /// line level with the lower one, and the two levels are not two complete
 /// rows of their own (each with a value).
-fn unwrap(lines: Vec<Vec<Cell>>, slope: f64) -> Vec<Cell> {
+fn unwrap(lines: Vec<Vec<Cell>>, slope: f64, dict: &Dictionary) -> Vec<Cell> {
     struct Block {
         cells: Vec<Cell>,
         bbox: [f64; 4],
@@ -331,7 +332,7 @@ fn unwrap(lines: Vec<Vec<Cell>>, slope: f64) -> Vec<Cell> {
         .map(|cells| {
             let bbox = cells.iter().skip(1).fold(cells[0].bbox, |b, c| union(&b, &c.bbox));
             let cy = (bbox[1] + bbox[3]) / 2.0 - slope * (bbox[0] + bbox[2]) / 2.0;
-            let valued = cells.iter().any(|c| matches!(classify(&c.text), Tok::Num(_) | Tok::NumFlag(..) | Tok::NumUnit(..)));
+            let valued = cells.iter().any(|c| matches!(classify(&c.text, dict), Tok::Num(_) | Tok::NumFlag(..) | Tok::NumUnit(..)));
             Block { cells, bbox, cy, valued }
         })
         .collect();
@@ -439,9 +440,9 @@ fn skew(cells: &[Cell]) -> f64 {
     slopes[slopes.len() / 2].clamp(-0.1, 0.1)
 }
 
-fn group_rows(lines: Vec<Vec<Cell>>) -> Vec<Vec<Cell>> {
+fn group_rows(lines: Vec<Vec<Cell>>, dict: &Dictionary) -> Vec<Vec<Cell>> {
     let s = skew(&lines.iter().flatten().cloned().collect::<Vec<_>>());
-    let mut cells = unwrap(lines, s);
+    let mut cells = unwrap(lines, s, dict);
     let key = |c: &Cell| c.cy() - s * c.cx();
     cells.sort_by(|a, b| key(a).total_cmp(&key(b)));
     let mut rows: Vec<(f64, f64, Vec<Cell>)> = Vec::new();
@@ -460,7 +461,7 @@ fn group_rows(lines: Vec<Vec<Cell>>) -> Vec<Vec<Cell>> {
     rows.into_iter()
         .map(|(_, _, mut row)| {
             row.sort_by(|a, b| a.x.total_cmp(&b.x));
-            merge_cells(row)
+            merge_cells(row, dict)
         })
         .collect()
 }
@@ -479,7 +480,7 @@ fn join(a: &Cell, b: &Cell) -> Cell {
 
 /// Re-joins ranges and units that OCR split into several words
 /// (`3.5 - 9.5`, `< 5.20`, `×10⁹ /L`).
-fn merge_cells(row: Vec<Cell>) -> Vec<Cell> {
+fn merge_cells(row: Vec<Cell>, dict: &Dictionary) -> Vec<Cell> {
     let mut out: Vec<Cell> = Vec::new();
     let close = |a: &Cell, b: &Cell| b.bbox[0] - a.bbox[2] < 1.5 * a.h().max(b.h());
     let mut i = 0;
@@ -498,8 +499,8 @@ fn merge_cells(row: Vec<Cell>) -> Vec<Cell> {
                 && labs::parse_range(&both).is_some_and(|r| r.low.is_some() || r.high.is_some())
                 && (is_range_op(&c.text) || c.text.ends_with(['-', '~']) || d.text.starts_with(['-', '~']));
             let unit = close(c, d)
-                && labs::normalize_unit(&both).is_some()
-                && (labs::normalize_unit(&c.text).is_none() || labs::normalize_unit(&d.text).is_none());
+                && dict.normalize_unit(&both).is_some()
+                && (dict.normalize_unit(&c.text).is_none() || dict.normalize_unit(&d.text).is_none());
             if range || unit {
                 out.push(join(c, d));
                 i += 2;
@@ -563,20 +564,20 @@ fn number_with_flag(t: &str) -> Option<(f64, String)> {
 }
 
 /// `3.86mmol/l`, `0.875mmol/l↓`: value, unit as printed, attached flag.
-fn number_unit(t: &str) -> Option<(f64, String, Option<String>)> {
+fn number_unit(t: &str, dict: &Dictionary) -> Option<(f64, String, Option<String>)> {
     let t = labs::fold(t);
     let t = t.trim();
     for flag in ["↑", "↓"] {
         if let Some(rest) = t.strip_suffix(flag) {
-            return labs::split_number_unit(rest).map(|(v, u)| (v, u, Some(flag.to_string())));
+            return dict.split_number_unit(rest).map(|(v, u)| (v, u, Some(flag.to_string())));
         }
     }
-    labs::split_number_unit(t).map(|(v, u)| (v, u, None))
+    dict.split_number_unit(t).map(|(v, u)| (v, u, None))
 }
 
 /// `-mmol/l`: the unit of a range the report left empty.
-fn dash_unit(t: &str) -> bool {
-    labs::fold(t).trim().strip_prefix('-').is_some_and(|u| labs::normalize_unit(u).is_some())
+fn dash_unit(t: &str, dict: &Dictionary) -> bool {
+    labs::fold(t).trim().strip_prefix('-').is_some_and(|u| dict.normalize_unit(u).is_some())
 }
 
 /// `1.72-`: a number followed by the dash that stands for "no unit".
@@ -585,10 +586,10 @@ fn dash_number(t: &str) -> Option<f64> {
 }
 
 /// Any printed form of a single value.
-fn numeric(t: &str) -> Option<f64> {
+fn numeric(t: &str, dict: &Dictionary) -> Option<f64> {
     labs::parse_number(t)
         .or_else(|| number_with_flag(t).map(|(v, _)| v))
-        .or_else(|| number_unit(t).map(|(v, _, _)| v))
+        .or_else(|| number_unit(t, dict).map(|(v, _, _)| v))
         .or_else(|| dash_number(t))
 }
 
@@ -604,7 +605,7 @@ fn half_parenthesis(t: &str) -> bool {
     (t.starts_with('(') && !t.contains(')')) || (t.ends_with(')') && !t.contains('('))
 }
 
-fn classify(text: &str) -> Tok {
+fn classify(text: &str, dict: &Dictionary) -> Tok {
     let t = labs::fold(text);
     let t = t.trim();
     if labs::is_qualitative_text(t) {
@@ -615,11 +616,11 @@ fn classify(text: &str) -> Tok {
         Tok::Num(v)
     } else if let Some((v, f)) = number_with_flag(t) {
         Tok::NumFlag(v, f)
-    } else if labs::normalize_unit(t).is_some() || dash_unit(t) {
+    } else if dict.normalize_unit(t).is_some() || dash_unit(t, dict) {
         Tok::Unit
     } else if let Some(r) = labs::parse_range(t) {
         Tok::Range(r)
-    } else if let Some((v, u, f)) = number_unit(t) {
+    } else if let Some((v, u, f)) = number_unit(t, dict) {
         Tok::NumUnit(v, u, f)
     } else if half_parenthesis(t) {
         Tok::Text
@@ -750,10 +751,10 @@ fn title(row: &[Cell]) -> Option<String> {
 
 /// The text a row starts with, when the row is not a title by itself:
 /// `血脂二号（TG、TC、HDL、LDL）` with a `预览报告 〉` link at the far right.
-fn leading_title(row: &[Cell]) -> Option<String> {
+fn leading_title(row: &[Cell], dict: &Dictionary) -> Option<String> {
     let run = row.windows(2).position(|w| !contiguous(w)).map_or(row.len(), |i| i + 1);
     let lead = &row[..run];
-    (run < row.len() && lead.iter().all(|c| matches!(classify(&c.text), Tok::Text))).then(|| title(lead)).flatten()
+    (run < row.len() && lead.iter().all(|c| matches!(classify(&c.text, dict), Tok::Text))).then(|| title(lead)).flatten()
 }
 
 fn specimen_of(title: &str) -> Specimen {
@@ -768,14 +769,14 @@ fn specimen_of(title: &str) -> Specimen {
     }
 }
 
-fn parse_row<'a>(row: &'a [Cell], table: &Table) -> Row<'a> {
+fn parse_row<'a>(row: &'a [Cell], table: &Table, dict: &Dictionary) -> Row<'a> {
     if let Some((visits, date)) = visits_header(row) {
         return Row::Visits(visits, date);
     }
     if let Some(ref_first) = header_layout(row) {
         return Row::Header(ref_first);
     }
-    let toks: Vec<Tok> = row.iter().map(|c| classify(&c.text)).collect();
+    let toks: Vec<Tok> = row.iter().map(|c| classify(&c.text, dict)).collect();
     if let Some(visits) = &table.visits {
         return parse_compared(row, &toks, visits);
     }
@@ -792,7 +793,7 @@ fn parse_row<'a>(row: &'a [Cell], table: &Table) -> Row<'a> {
     if i == row.len() {
         return title(row).map_or(Row::Other, Row::Section);
     }
-    if reference_first(&toks[i..], &row[i..], table) {
+    if reference_first(&toks[i..], &row[i..], table, dict) {
         return parse_reference_first(row, &toks, joined, i);
     }
 
@@ -918,13 +919,13 @@ fn parse_compared<'a>(row: &'a [Cell], toks: &[Tok], visits: &Visits) -> Row<'a>
 /// Whether the cells after the name read reference range, then value. The
 /// header says so, or the row does: a range followed by a number, or a range
 /// and two units with no number (a row shown without its value).
-fn reference_first(toks: &[Tok], cells: &[Cell], table: &Table) -> bool {
+fn reference_first(toks: &[Tok], cells: &[Cell], table: &Table, dict: &Dictionary) -> bool {
     if table.ref_first {
         return true;
     }
     let one_sided = match &toks[0] {
         Tok::Range(r) => r.low.is_none() || r.high.is_none(),
-        Tok::Unit if dash_unit(&cells[0].text) => false,
+        Tok::Unit if dash_unit(&cells[0].text, dict) => false,
         _ => return false,
     };
     let later = toks[1..].iter().zip(&cells[1..]);
@@ -1039,8 +1040,8 @@ fn decimals(s: &str) -> usize {
     last.and_then(|p| p.split_once('.')).map_or(0, |(_, frac)| frac.chars().take_while(char::is_ascii_digit).count())
 }
 
-fn read_number(s: &str) -> Option<u64> {
-    numeric(s).map(|v| (v * 1e6).round() as u64)
+fn read_number(s: &str, dict: &Dictionary) -> Option<u64> {
+    numeric(s, dict).map(|v| (v * 1e6).round() as u64)
 }
 
 fn read_range(s: &str) -> Option<(Option<u64>, Option<u64>)> {
@@ -1088,8 +1089,8 @@ fn split_scripts(name: &str) -> Option<(String, String)> {
 /// before a near miss of the whole. When the parts name different analytes
 /// (`单核细胞 MONO#`: the Chinese name alone is the percentage, the
 /// abbreviation the count), the one the printed unit fits wins.
-fn match_printed(name: &str, urine: bool, unit_fits: impl Fn(&Analyte) -> bool) -> Option<(&'static Analyte, NameMatch)> {
-    let whole = labs::match_name(name, urine);
+fn match_printed<'d>(dict: &'d Dictionary, name: &str, urine: bool, unit_fits: impl Fn(&Analyte) -> bool) -> Option<(&'d Analyte, NameMatch)> {
+    let whole = dict.match_name(name, urine);
     let mut parts: Vec<String> = Vec::new();
     if let Some((head, tail)) = split_scripts(name) {
         parts.extend([head, tail]);
@@ -1098,8 +1099,8 @@ fn match_printed(name: &str, urine: bool, unit_fits: impl Fn(&Analyte) -> bool) 
     if (2..=3).contains(&words.len()) {
         parts.extend(words.iter().map(|w| w.to_string()));
     }
-    let matches: Vec<_> = whole.into_iter().chain(parts.iter().filter_map(|p| labs::match_name(p, urine))).collect();
-    let exact: Vec<&'static Analyte> = matches.iter().filter(|(_, m)| *m == NameMatch::Exact).map(|(a, _)| *a).collect();
+    let matches: Vec<_> = whole.into_iter().chain(parts.iter().filter_map(|p| dict.match_name(p, urine))).collect();
+    let exact: Vec<&'d Analyte> = matches.iter().filter(|(_, m)| *m == NameMatch::Exact).map(|(a, _)| *a).collect();
     match exact.iter().find(|a| unit_fits(a)).or(exact.first()) {
         Some(a) => Some((*a, NameMatch::Exact)),
         None => matches.first().copied(),
@@ -1111,7 +1112,7 @@ enum Built {
     Blank(BlankRow),
 }
 
-fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &Table) -> Option<Built> {
+fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &Table, dict: &Dictionary) -> Option<Built> {
     // Remarks and instructions are never lab rows, whatever words they contain.
     let name = without_marks(&r.name);
     let length = name.chars().count();
@@ -1120,14 +1121,14 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     }
     let unit_fits = |a: &Analyte| {
         let printed = r.glued_unit.as_deref().or(r.unit.map(|c| c.text.as_str()));
-        printed.and_then(labs::normalize_unit).is_some_and(|u| a.factor(u).is_some())
+        printed.and_then(|p| dict.normalize_unit(p)).is_some_and(|u| a.factor(u).is_some())
     };
     let matched = match table.specimen {
-        Specimen::Blood => match_printed(&name, false, unit_fits),
+        Specimen::Blood => match_printed(dict, &name, false, unit_fits),
         // In a urinalysis `白细胞 neg` is not a blood count. A blood analyte
         // only counts there with a unit of its own, which a dipstick row
         // never has (a missed section title must not hide blood results).
-        Specimen::Urine => match_printed(&name, true, unit_fits).filter(|(a, _)| a.urine || unit_fits(a)),
+        Specimen::Urine => match_printed(dict, &name, true, unit_fits).filter(|(a, _)| a.urine || unit_fits(a)),
         Specimen::Other => None,
     };
     // An unknown name needs a unit column or a range to count as a lab row.
@@ -1144,7 +1145,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     let analyte = matched.map(|(a, _)| a);
     let panel: Option<String> = table.panel.as_ref().map(|p| p.chars().take(MAX_PANEL).collect());
     if matches!(r.value, Value::Blank) {
-        return Some(Built::Blank(BlankRow { analyte_name: name.chars().take(80).collect(), loinc: analyte.map(|a| a.loinc.to_string()), page: page.page, panel }));
+        return Some(Built::Blank(BlankRow { analyte_name: name.chars().take(80).collect(), loinc: analyte.map(|a| a.code.clone()), page: page.page, panel }));
     }
     if matches!(&r.value, Value::Unreadable(t) if t.is_empty()) && analyte.is_none() {
         return None;
@@ -1154,7 +1155,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     let (value, value_text, value_c) = match &r.value {
         Value::Num(v) => {
             let cell = r.value_cell.expect("numeric values have a cell");
-            let mut c = checked(cell, exact, agrees(cell, alt, read_number));
+            let mut c = checked(cell, exact, agrees(cell, alt, |s| read_number(s, dict)));
             // `5.77↑` read as `5.771`: a digit or two more than the printed
             // range suggests an attached flag that OCR turned into a digit.
             // (Many more is an unrounded ratio, printed as computed.)
@@ -1203,7 +1204,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     let unit_text = r.glued_unit.clone().or_else(|| r.unit.map(|c| c.text.trim().trim_start_matches('-').to_string())).or_else(|| {
         let a = analyte.filter(|a| !a.qualitative)?;
         in_band(r.cells, alt, after, before)
-            .find(|c| labs::normalize_unit(&c.text).is_some_and(|u| a.factor(u).is_some()))
+            .find(|c| dict.normalize_unit(&c.text).is_some_and(|u| a.factor(u).is_some()))
             .map(|c| c.text.trim().to_string())
     });
     let flag = r.flag.clone().or_else(|| {
@@ -1218,7 +1219,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     });
     let unit_c = match unit_text.as_deref() {
         None => 1.0,
-        Some(text) => match labs::normalize_unit(text) {
+        Some(text) => match dict.normalize_unit(text) {
             Some(u) if analyte.is_some_and(|a| a.factor(u).is_some()) => 1.0,
             Some(_) if exact => 1.0,
             Some(_) if r.glued_unit.is_some() => r.value_cell.map_or(0.85, |c| c.conf),
@@ -1248,7 +1249,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     };
     Some(Built::Result(Box::new(LabResult {
         analyte_name: name.chars().take(80).collect(),
-        loinc: analyte.map(|a| a.loinc.to_string()),
+        loinc: analyte.map(|a| a.code.clone()),
         value,
         value_text,
         unit: unit_text,
@@ -1527,7 +1528,7 @@ mod tests {
             ],
             "text_layer",
         );
-        let x = extract(&d, None);
+        let x = extract(&d, None, Dictionary::builtin());
         assert_eq!(x.report.issued_at.as_deref(), Some("2024-06-12"));
         assert_eq!(x.report.provider.as_deref(), Some("青松健康体检中心(示例)"));
         assert_eq!(x.report.language.as_deref(), Some("zh"));
@@ -1576,7 +1577,7 @@ mod tests {
                 line(240.0, &[("首", 200.0), ("2025-08-21", 220.0)]),
             ],
         );
-        let x = extract(&d, None);
+        let x = extract(&d, None, Dictionary::builtin());
         assert_eq!(x.report.issued_at.as_deref(), Some("2025-08-21"));
         assert_eq!((x.report.kind.as_deref(), x.report.capture.as_deref()), (Some("lab_report"), Some("screenshot")));
         assert_eq!(x.report.panels, ["肾功一号(UREA,UA,CREA)"]);
@@ -1619,7 +1620,7 @@ mod tests {
             ],
             "text_layer",
         );
-        let x = extract(&d, None);
+        let x = extract(&d, None, Dictionary::builtin());
         assert_eq!(x.report.issued_at.as_deref(), Some("2026-03-18"), "not the day the copy was printed");
         assert_eq!(x.report.panels, ["血脂二号 Lipid Panel II"]);
         let got: Vec<_> = x
@@ -1672,7 +1673,7 @@ mod tests {
 
     #[test]
     fn a_comparison_table_gives_this_visits_column_only() {
-        let x = extract(&compared(true), None);
+        let x = extract(&compared(true), None, Dictionary::builtin());
         let rows: Vec<(&str, Option<f64>, Option<&str>)> = x.results.iter().map(|r| (r.analyte_name.as_str(), r.value, r.value_text.as_deref())).collect();
         assert_eq!(
             rows,
@@ -1700,7 +1701,7 @@ mod tests {
         assert!(x.results.iter().all(|r| r.panel.as_deref() != Some("生化")), "a wrapped category is not a panel");
         // The report's own date stands; the comparison names the visit.
         assert_eq!(x.report.issued_at.as_deref(), Some("2025-03-13"));
-        assert_eq!(extract(&compared(false), None).report.issued_at.as_deref(), Some("2025-03-11"));
+        assert_eq!(extract(&compared(false), None, Dictionary::builtin()).report.issued_at.as_deref(), Some("2025-03-11"));
     }
 
     #[test]
@@ -1711,7 +1712,7 @@ mod tests {
             line(340.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 360.0), ("参考范围", 460.0)]),
             line(360.0, &[("尿酸(UA)", 50.0), ("337", 250.0), ("μmol/L", 360.0), ("155-357", 460.0)]),
         ]);
-        let x = extract(&d, None);
+        let x = extract(&d, None, Dictionary::builtin());
         let uric = x.results.last().unwrap();
         assert_eq!((uric.loinc.as_deref(), uric.value, uric.confidence), (Some("3084-1"), Some(337.0), 1.0));
         assert_eq!(uric.panel.as_deref(), Some("肾功能"));
@@ -1725,7 +1726,7 @@ mod tests {
             lines: vec![line(60.0, &[("尿酸(UA)", 50.0), ("337", 250.0), ("μmol/L", 360.0), ("155-357", 460.0)])],
             alt_lines: None,
         });
-        let x = extract(&two, None);
+        let x = extract(&two, None, Dictionary::builtin());
         assert_eq!(x.results.last().map(|r| (r.page, r.value, r.confidence)), Some((2, Some(337.0), 1.0)));
     }
 
@@ -1739,9 +1740,39 @@ mod tests {
             ],
             "text_layer",
         );
-        let x = extract(&d, None);
+        let x = extract(&d, None, Dictionary::builtin());
         assert_eq!(x.results.len(), 1);
         assert_eq!((x.results[0].value, x.results[0].confidence), (Some(337.0), 1.0));
+    }
+
+    /// A schema pack's names and units are read like the built-in ones, in
+    /// a printed table and glued to the number as apps print them.
+    #[test]
+    fn reads_a_pack_analyte_and_a_unit_the_pack_adds() {
+        let pack = "name = \"t\"\nversion = \"1\"\n[[analyte]]\ncode = \"local:zorvex\"\ndisplay = \"Zorvex\"\naliases = [\"佐维因子\", \"ZVX\"]\nunit = \"zu/L\"\n";
+        let with_pack = Dictionary::with_packs(vec![labs::Pack::parse("t.toml", pack.as_bytes()).unwrap()]).unwrap();
+        let d = doc(
+            vec![
+                line(40.0, &[("报告日期：2026-05-14", 50.0)]),
+                line(80.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 330.0), ("参考范围", 460.0)]),
+                line(100.0, &[("佐维因子(ZVX)", 50.0), ("41.5", 250.0), ("zu/L", 330.0), ("10.0-60.0", 460.0)]),
+                line(120.0, &[("佐维因子", 50.0), ("ZVX", 130.0), ("5.0-70.0", 250.0), ("43.5zu/L", 400.0)]),
+            ],
+            "text_layer",
+        );
+        // Code, value, unit and the range's upper bound of each row read.
+        let rows = |dict: &Dictionary| -> Vec<String> {
+            let x = extract(&d, None, dict);
+            x.results.iter().map(|r| format!("{:?} {:?} {:?} {:?}", r.loinc, r.value, r.unit, r.ref_high)).collect()
+        };
+        assert_eq!(
+            rows(&with_pack),
+            [r#"Some("local:zorvex") Some(41.5) Some("zu/L") Some(60.0)"#, r#"Some("local:zorvex") Some(43.5) Some("zu/L") Some(70.0)"#]
+        );
+        // Without the pack the name is unknown and `zu/L` is just a word:
+        // the table row is kept without a unit, for review; the row whose
+        // unit is glued to its value has no readable value and is not kept.
+        assert_eq!(rows(Dictionary::builtin()), ["None Some(41.5) None Some(60.0)"]);
     }
 
     #[test]
@@ -1759,7 +1790,7 @@ mod tests {
                 line(940.0, &[("机构:", 300.0), ("Example", 350.0), ("Clinic", 420.0)]),
             ],
         );
-        let x = extract(&d, None);
+        let x = extract(&d, None, Dictionary::builtin());
         assert!(x.results.is_empty() && x.blank.is_empty());
         assert_eq!((x.report.kind.as_deref(), x.report.issued_at.as_deref()), (Some("imaging_study"), Some("2025-04-09")));
         assert_eq!(x.report.provider.as_deref(), Some("Example Clinic"));

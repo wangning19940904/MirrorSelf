@@ -1,0 +1,101 @@
+# An example schema pack: lab analytes MirrorSelf does not know out of the box.
+#
+# To use it, copy this file to <home>/schema/ (by default ~/.mirrorself/schema/)
+# and run `mirrorself schema` to see that it loaded, then `mirrorself process`.
+# Keep the entries you need, change what your reports print differently, and
+# add your own. The README ("Schema packs") describes every field.
+#
+# Check a LOINC code at https://loinc.org before relying on it: MirrorSelf
+# verifies the check digit, not that the code means what you say it means.
+# The analytes below are common specialist tests; the conversion factors come
+# from their molar masses.
+
+name = "specialist-tests"     # a-z, 0-9, '.', '_', '-'; unique among your packs
+version = "1.0.0"             # yours to bump when you change the pack
+description = "Hormones, tumour markers and vitamins printed on specialist panels"
+
+[[analyte]]
+code = "2986-8"                            # LOINC: testosterone, mass concentration
+also = ["14913-8"]                         # the same analyte in moles
+display = "Testosterone"
+display_zh = "睾酮"
+aliases = ["睾酮", "总睾酮", "TESTO", "Testosterone", "Total testosterone"]   # as your reports print it
+unit = "nmol/L"                            # results are stored in this unit as well as printed
+other_units = { "ng/dL" = 0.03467, "ng/mL" = 3.467 }   # value × factor = value in `unit`
+plausible = [0.05, 200]                    # wide limits that catch a misread, not a reference range
+
+[[analyte]]
+code = "2243-4"
+also = ["14715-7"]
+display = "Estradiol (E2)"
+display_zh = "雌二醇"
+aliases = ["雌二醇", "E2", "Estradiol"]
+unit = "pmol/L"
+other_units = { "pg/mL" = 3.671 }
+plausible = [5, 50000]
+
+[[analyte]]
+code = "2143-6"
+also = ["14675-3"]
+display = "Cortisol"
+display_zh = "皮质醇"
+aliases = ["皮质醇", "COR", "Cortisol"]
+unit = "nmol/L"
+other_units = { "ug/dL" = 27.59 }          # ug/dL is not a unit MirrorSelf knows; naming it here teaches it
+plausible = [5, 3000]
+
+[[analyte]]
+code = "1834-1"
+display = "Alpha-fetoprotein (AFP)"
+display_zh = "甲胎蛋白"
+aliases = ["甲胎蛋白", "AFP", "Alpha-fetoprotein", "Alpha fetoprotein"]
+unit = "ng/mL"
+other_units = { "ug/L" = 1, "IU/mL" = 1.21 }
+plausible = [0, 500000]
+
+[[analyte]]
+code = "2039-6"
+display = "Carcinoembryonic antigen (CEA)"
+display_zh = "癌胚抗原"
+aliases = ["癌胚抗原", "CEA", "Carcinoembryonic antigen"]
+unit = "ng/mL"
+other_units = { "ug/L" = 1 }
+plausible = [0, 100000]
+
+[[analyte]]
+code = "2132-9"
+also = ["14685-2"]
+display = "Vitamin B12"
+display_zh = "维生素B12"
+aliases = ["维生素B12", "VB12", "VitB12", "Vitamin B12", "Cobalamin"]
+unit = "pmol/L"
+other_units = { "pg/mL" = 0.7378 }
+plausible = [20, 20000]
+
+[[analyte]]
+code = "2284-8"
+also = ["14732-2"]
+display = "Folate"
+display_zh = "叶酸"
+aliases = ["叶酸", "FOL", "Folate", "Folic acid"]
+unit = "nmol/L"
+other_units = { "ng/mL" = 2.266 }
+plausible = [0.5, 200]
+
+# Qualitative results (阴性, positive, +) have no unit.
+[[analyte]]
+code = "5195-3"
+display = "Hepatitis B surface antigen (HBsAg)"
+display_zh = "乙肝表面抗原"
+aliases = ["乙肝表面抗原", "乙型肝炎表面抗原", "HBsAg"]
+qualitative = true
+
+# Something only your clinic prints has no LOINC code: give it a local one.
+# "{ratio}" is the unit of a number printed without a unit.
+[[analyte]]
+code = "local:clinic-wellness-index"
+display = "Clinic wellness index"
+display_zh = "健康指数"
+aliases = ["健康指数", "Wellness index"]
+unit = "{ratio}"
+plausible = [0, 100]

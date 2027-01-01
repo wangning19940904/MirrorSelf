@@ -2,6 +2,9 @@
 //! derive → link → index.
 //!
 //! Per-object processors run once per raw object and processor version.
+//! A processor that also reads data which changes without a new build (the
+//! schema packs behind the lab dictionary) has that data's signature in its
+//! recorded version, so editing a pack re-runs it like a version bump.
 //! Whole-index stages (dedupe, daily metrics, sleep sessions, links, search)
 //! run after any per-object output changes. Every run is recorded in
 //! `processor_runs`, so each output can be traced to the code that made it.
@@ -29,9 +32,10 @@ use serde_json::Value;
 
 use crate::config::Config;
 use crate::ids::stable_id;
+use crate::labs::Dictionary;
 use crate::models::ModelProvider;
 use crate::ops;
-use crate::sources::{GlobalCtx, GlobalStage, RawCtx, RawProcessor, SOURCES};
+use crate::sources::{GlobalCtx, GlobalStage, RawCtx, RawProcessor, Source, SOURCES};
 use crate::time::now_utc_string;
 use crate::vault::{RawMeta, Vault};
 
@@ -83,19 +87,37 @@ fn run_index_search(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
 }
 
 /// Whole-index stages in the order they run: the built-in ones with each
-/// source's additions slotted in around them.
-fn global_stages() -> Vec<&'static GlobalStage> {
-    let mut stages = vec![&DEDUPE];
-    stages.extend(SOURCES.iter().flat_map(|s| s.pre_derive.iter()));
-    stages.extend([&DAILY_METRICS, &SLEEP_SESSIONS, &LINK_RULES]);
-    stages.extend(SOURCES.iter().flat_map(|s| s.post_link.iter()));
-    stages.push(&INDEX_SEARCH);
-    stages.extend(SOURCES.iter().flat_map(|s| s.post_index.iter()));
+/// source's additions slotted in around them. A stage comes with the source
+/// that registered it; the built-in ones have none.
+fn global_stages() -> Vec<(Option<&'static Source>, &'static GlobalStage)> {
+    let of = |stages: fn(&'static Source) -> &'static [GlobalStage]| {
+        SOURCES.iter().flat_map(move |s| stages(s).iter().map(move |stage| (Some(*s), stage)))
+    };
+    let mut stages = vec![(None, &DEDUPE)];
+    stages.extend(of(|s| s.pre_derive));
+    stages.extend([(None, &DAILY_METRICS), (None, &SLEEP_SESSIONS), (None, &LINK_RULES)]);
+    stages.extend(of(|s| s.post_link));
+    stages.push((None, &INDEX_SEARCH));
+    stages.extend(of(|s| s.post_index));
     stages
 }
 
+/// A run's id. It does not change with the data a processor reads
+/// ([`recorded_version`]): the run of one processor on one object is one
+/// row, replaced when it runs again.
 pub fn run_id(p: &Processor, raw_id: Option<&str>) -> String {
     stable_id("run", &[p.name, p.version, raw_id.unwrap_or("*")])
+}
+
+/// The version recorded with a run, and compared to decide whether it is
+/// current: the processor's own, plus the signature of the data it reads
+/// when its source names any ([`Source::data`]), as semver build metadata:
+/// `1.2.0+packs.3f2a9c1d5e6b`.
+fn recorded_version(source: Option<&Source>, p: &Processor, labs: &Dictionary) -> String {
+    match source.and_then(|s| (s.data)(p, labs)) {
+        Some(data) => format!("{}+{data}", p.version),
+        None => p.version.to_string(),
+    }
 }
 
 #[derive(Debug, Default, Serialize)]
@@ -129,6 +151,7 @@ pub fn process(
     vault: &Vault,
     config: &Config,
     models: &dyn ModelProvider,
+    labs: &Dictionary,
     rebuild: bool,
 ) -> Result<ProcessReport> {
     let started = Instant::now();
@@ -141,12 +164,12 @@ pub fn process(
     }
     report.registered_from_vault = register_vault_objects(conn, vault)?;
 
-    let pending = pending_raw(conn, config, models)?;
+    let pending = pending_raw(conn, config, models, labs)?;
     for raw in &pending {
-        report.runs.push(run_raw(conn, vault, config, models, raw)?);
+        report.runs.push(run_raw(conn, vault, config, models, labs, raw)?);
     }
-    if rebuild || !pending.is_empty() || global_stale(conn)? {
-        report.runs.extend(run_global(conn, vault, config)?);
+    if rebuild || !pending.is_empty() || global_stale(conn, labs)? {
+        report.runs.extend(run_global(conn, vault, config, labs)?);
     }
     report.elapsed_ms = started.elapsed().as_millis();
     Ok(report)
@@ -225,12 +248,14 @@ fn clear_derived(conn: &Connection) -> Result<()> {
 struct PendingRaw {
     id: String,
     processor: &'static RawProcessor,
+    /// [`recorded_version`] of the processor for this run.
+    version: String,
 }
 
 /// Raw objects each processor has not yet handled at its current version,
 /// processor by processor in registry order, so a later processor can rely
 /// on an earlier one's output for the same object.
-fn pending_raw(conn: &Connection, config: &Config, models: &dyn ModelProvider) -> Result<Vec<PendingRaw>> {
+fn pending_raw(conn: &Connection, config: &Config, models: &dyn ModelProvider, labs: &Dictionary) -> Result<Vec<PendingRaw>> {
     let mut out = Vec::new();
     for (source, p) in SOURCES.iter().flat_map(|s| s.raw.iter().map(move |p| (s, p))) {
         // Kinds the source turns away under this configuration stay
@@ -240,8 +265,9 @@ fn pending_raw(conn: &Connection, config: &Config, models: &dyn ModelProvider) -
             continue;
         }
         let name = p.processor.name;
-        let version = p.processor.version;
-        // A new processor version reprocesses every object of its kinds from
+        let version = recorded_version(Some(source), &p.processor, labs);
+        // A new processor version (or new data under the same version: an
+        // edited schema pack) reprocesses every object of its kinds from
         // scratch, in import order, so ownership of shared records stays stable.
         let stale: i64 = conn.query_row(
             "SELECT count(*) FROM processor_runs WHERE processor = ?1 AND version != ?2",
@@ -263,7 +289,7 @@ fn pending_raw(conn: &Connection, config: &Config, models: &dyn ModelProvider) -
                 r.get::<_, String>(0)
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        out.extend(ids.into_iter().map(|id| PendingRaw { id, processor: p }));
+        out.extend(ids.into_iter().map(|id| PendingRaw { id, processor: p, version: version.clone() }));
     }
     Ok(out)
 }
@@ -276,11 +302,11 @@ fn clear_processor_outputs(conn: &Connection, p: &RawProcessor) -> Result<()> {
     Ok(())
 }
 
-fn global_stale(conn: &Connection) -> Result<bool> {
-    for stage in global_stages() {
+fn global_stale(conn: &Connection, labs: &Dictionary) -> Result<bool> {
+    for (source, stage) in global_stages() {
         let ok: i64 = conn.query_row(
-            "SELECT count(*) FROM processor_runs WHERE id = ?1 AND status = 'ok'",
-            [run_id(&stage.processor, None)],
+            "SELECT count(*) FROM processor_runs WHERE id = ?1 AND status = 'ok' AND version = ?2",
+            params![run_id(&stage.processor, None), recorded_version(source, &stage.processor, labs)],
             |r| r.get(0),
         )?;
         if ok == 0 {
@@ -295,6 +321,7 @@ fn record_run(
     conn: &Connection,
     id: &str,
     p: &Processor,
+    version: &str,
     raw_id: Option<&str>,
     status: &str,
     started_at: &str,
@@ -308,7 +335,7 @@ fn record_run(
         params![
             id,
             p.name,
-            p.version,
+            version,
             raw_id,
             status,
             started_at,
@@ -325,6 +352,7 @@ fn run_raw(
     vault: &Vault,
     config: &Config,
     models: &dyn ModelProvider,
+    labs: &Dictionary,
     raw: &PendingRaw,
 ) -> Result<RunReport> {
     let p = &raw.processor.processor;
@@ -342,9 +370,10 @@ fn run_raw(
             meta: &meta,
             run_id: &run,
             models,
+            labs,
         };
         let outputs = (raw.processor.load)(&tx, &ctx, &content)?;
-        record_run(&tx, &run, p, Some(&raw.id), "ok", &started_at, Some(&outputs), None)?;
+        record_run(&tx, &run, p, &raw.version, Some(&raw.id), "ok", &started_at, Some(&outputs), None)?;
         tx.commit()?;
         Ok(outputs)
     })();
@@ -353,13 +382,13 @@ fn run_raw(
         Ok(outputs) => ("ok", outputs, None),
         Err(err) => {
             let msg = format!("{err:#}");
-            record_run(conn, &run, p, Some(&raw.id), "error", &started_at, None, Some(&msg))?;
+            record_run(conn, &run, p, &raw.version, Some(&raw.id), "error", &started_at, None, Some(&msg))?;
             ("error", Value::Null, Some(msg))
         }
     };
     Ok(RunReport {
         processor: p.name.into(),
-        version: p.version.into(),
+        version: raw.version.clone(),
         raw_id: Some(raw.id.clone()),
         status: status.into(),
         outputs,
@@ -368,10 +397,11 @@ fn run_raw(
     })
 }
 
-fn run_global(conn: &Connection, vault: &Vault, config: &Config) -> Result<Vec<RunReport>> {
+fn run_global(conn: &Connection, vault: &Vault, config: &Config, labs: &Dictionary) -> Result<Vec<RunReport>> {
     let mut reports = Vec::new();
-    for stage in global_stages() {
+    for (source, stage) in global_stages() {
         let p = &stage.processor;
+        let version = recorded_version(source, p, labs);
         let run = run_id(p, None);
         let started_at = now_utc_string();
         let timer = Instant::now();
@@ -380,13 +410,14 @@ fn run_global(conn: &Connection, vault: &Vault, config: &Config) -> Result<Vec<R
             config,
             vault,
             run_id: &run,
+            labs,
         };
         let outputs = (stage.run)(&tx, &ctx)?;
-        record_run(&tx, &run, p, None, "ok", &started_at, Some(&outputs), None)?;
+        record_run(&tx, &run, p, &version, None, "ok", &started_at, Some(&outputs), None)?;
         tx.commit()?;
         reports.push(RunReport {
             processor: p.name.into(),
-            version: p.version.into(),
+            version,
             raw_id: None,
             status: "ok".into(),
             outputs,

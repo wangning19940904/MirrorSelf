@@ -3,6 +3,7 @@
 //! surface returns the same thing.
 
 use std::collections::BTreeMap;
+use std::sync::Arc;
 use std::time::{Duration as StdDuration, Instant};
 
 use anyhow::Result;
@@ -19,6 +20,7 @@ pub use labs::{untrusted, ReviewQuery, UNTRUSTED_CLOSE, UNTRUSTED_OPEN};
 
 use crate::codes::{self, MetricDef, ASLEEP_CODES, METRICS, SLEEP_TOTAL};
 use crate::error::{denied, invalid, not_found};
+use crate::labs::Dictionary;
 use crate::time::{month_start, today_local, week_start, DateRange};
 
 pub const SQL_ROW_CAP: usize = 1000;
@@ -220,6 +222,8 @@ fn underlying_codes(def: &MetricDef) -> Vec<&'static str> {
 pub struct QueryService<'c> {
     conn: &'c Connection,
     today: NaiveDate,
+    /// Resolves analyte names and codes for the lab queries.
+    dict: Arc<Dictionary>,
 }
 
 impl<'c> QueryService<'c> {
@@ -229,7 +233,14 @@ impl<'c> QueryService<'c> {
 
     /// Relative dates (`90d`) count back from `today`.
     pub fn with_today(conn: &'c Connection, today: NaiveDate) -> Self {
-        Self { conn, today }
+        Self { conn, today, dict: Dictionary::shared_builtin() }
+    }
+
+    /// Uses the home's lab dictionary (built-ins plus schema packs) instead
+    /// of the built-ins alone. [`crate::App::query`] does this.
+    pub fn with_dictionary(mut self, dict: Arc<Dictionary>) -> Self {
+        self.dict = dict;
+        self
     }
 
     /// What data exists, from which sources, and the latest key values.
@@ -1130,8 +1141,25 @@ impl<'c> QueryService<'c> {
             "\n## Lab analytes (LOINC)\n\nLab values in `v_labs` use these codes; `unit` is as printed, \
              `value_canonical` is in the unit below.\n\n| code | display | 中文 | canonical unit |\n|---|---|---|---|\n",
         );
-        for a in crate::labs::ANALYTES {
-            doc.push_str(&format!("| {} | {} | {} | {} |\n", a.loinc, a.display, a.display_zh, a.unit));
+        // A table cell holds one line without a column separator, whoever wrote the name.
+        let cell = |text: &str| text.replace('|', "/").replace(['\n', '\r'], " ");
+        let row = |a: &crate::labs::Analyte| {
+            format!("| {} | {} | {} | {} |\n", cell(&a.code), cell(&a.display), cell(a.display_zh.as_deref().unwrap_or("")), cell(&a.unit))
+        };
+        for a in self.dict.analytes().iter().filter(|a| a.pack.is_none()) {
+            doc.push_str(&row(a));
+        }
+        if !self.dict.packs().is_empty() {
+            doc.push_str(
+                "\n## Lab analytes from schema packs\n\nAdded by the user's schema packs (`<home>/schema/*.toml`); \
+                 the names are the pack author's. Codes are LOINC or `local:<slug>`.\n\n\
+                 | code | display | 中文 | canonical unit | pack |\n|---|---|---|---|---|\n",
+            );
+            for a in self.dict.analytes() {
+                if let Some(pack) = &a.pack {
+                    doc.push_str(&format!("{} {} |\n", row(a).trim_end(), cell(pack)));
+                }
+            }
         }
         doc.push_str("\n## Metric codes\n\n| code | display | unit | category | daily stat |\n|---|---|---|---|---|\n");
         for d in METRICS {
