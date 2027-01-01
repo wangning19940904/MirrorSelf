@@ -98,7 +98,7 @@ fn baselines(conn: &Connection, cfg: &PipelineConfig) -> Result<(u64, u64)> {
                 let mean = window.iter().map(|(_, v)| v).sum::<f64>() / n;
                 let var = window.iter().map(|(_, v)| (v - mean).powi(2)).sum::<f64>() / (n - 1.0);
                 let sd = var.sqrt();
-                let z = (sd > 1e-9).then(|| (value - mean) / sd);
+                let z = (sd > 1e-9).then_some((value - mean) / sd);
                 let notable = can_be_notable && z.is_some_and(|z| z.abs() >= cfg.notable_z);
                 update.execute(params![mean, sd, z, notable, code, stat, date_text])?;
                 with_baseline += 1;
