@@ -82,12 +82,33 @@ fn format_schema() -> Value {
         "properties": {
             "pack": {
                 "type": "string", "maxLength": MAX_PACK_BYTES,
-                "description": "The whole TOML file. It starts with name (a-z, 0-9, '.', '_', '-') and version, then holds [[collection]] tables (a kind of record with typed fields), [[analyte]] tables (a lab test), or both. An analyte looks like: [[analyte]] code = \"2986-8\" (LOINC, or local:<slug>), display = \"Testosterone\", aliases = [\"TESTO\"], unit = \"nmol/L\", other_units = { \"ng/dL\" = 0.0347 }. Keys it does not know and names that are taken are refused, with the reason."
+                "description": "The whole TOML file. It starts with name (a-z, 0-9, '.', '_', '-') and version, then holds [[collection]] tables (a kind of record with typed fields), [[analyte]] tables (a lab test), or both. A collection looks like: [[collection]] id = \"book\", display = \"Book\", category = \"media\", key = [\"isbn\"], time = \"finished_on\", title = \"name\", followed by one [[collection.field]] per field: id = \"name\", type = \"text\", display = \"Title\", required = true. Types are text, integer, number, money, date, datetime and boolean; money may set currency = \"CNY\", text may set choices. key (what makes two records the same one) and time are optional. An analyte looks like: [[analyte]] code = \"2986-8\" (LOINC, or local:<slug>), display = \"Testosterone\", aliases = [\"TESTO\"], unit = \"nmol/L\", other_units = { \"ng/dL\" = 0.0347 }. Keys it does not know and names that are taken are refused, with the reason."
             },
             "reason": reason()
         },
         "required": ["pack", "reason"],
         "additionalProperties": false
+    })
+}
+
+/// Where the value of a collection's field comes from (`FieldSource`).
+fn field_source() -> Value {
+    json!({
+        "description": "A path, such as buyer.name, or an object that says more",
+        "anyOf": [
+            { "type": "string" },
+            {
+                "type": "object",
+                "properties": {
+                    "path": { "type": "string", "description": "Where the value is. Give this or value" },
+                    "value": { "type": ["string", "number", "boolean"], "description": "The same value for every record" },
+                    "currency": { "type": "string", "description": "For money: the currency of every amount, such as CNY" },
+                    "currency_path": { "type": "string", "description": "For money: where the currency is in the record" },
+                    "minor_units": { "type": "boolean", "description": "For money: true if the amount counts cents (1280 is 12.80)" }
+                },
+                "additionalProperties": false
+            }
+        ]
     })
 }
 
@@ -152,7 +173,10 @@ fn source_schema() -> Value {
                             "end_field": text("Path to when it ended"),
                             "updated_field": text("Path to when the source last changed it"),
                             "subtype": text("What each record is, such as github_commit"),
-                            "category": text("One of the user's categories: work, finance, documents, media, activity, sleep")
+                            "category": text("One of the user's categories: work, finance, documents, media, activity, sleep"),
+                            "collection": text("The id of a data format listed in mirrorself://schema, to also keep each record there. Needs fields"),
+                            "fields": { "type": "object", "additionalProperties": field_source(),
+                                        "description": "With collection: for each of its fields, where the value is in a record. Map every required field, and the key fields unless key_field is set" }
                         },
                         "additionalProperties": false
                     },
@@ -215,7 +239,7 @@ fn only<T: DeserializeOwned>(tool: &str, key: &str, mut rest: Value) -> Result<T
 
 #[cfg(test)]
 mod tests {
-    use mirrorself_core::sync::recipe::{CliDef, GithubDef, ItemRules, McpDef};
+    use mirrorself_core::sync::recipe::{CliDef, FieldRule, GithubDef, ItemRules, McpDef};
 
     use super::*;
 
@@ -245,6 +269,7 @@ mod tests {
         assert_eq!(properties(&recipe["properties"]["mcp"]), keys::<McpDef>());
         assert_eq!(properties(&recipe["properties"]["items"]), keys::<ItemRules>());
         assert_eq!(properties(&recipe["properties"]["github"]), keys::<GithubDef>());
+        assert_eq!(properties(&field_source()["anyOf"][1]), keys::<FieldRule>());
         assert_eq!(properties(&list_schema()), keys::<ListQuery>());
         let mut filing = keys::<Filing>();
         filing.push("reason".into());

@@ -146,7 +146,7 @@ const TEXT_EXCERPT_CHARS: usize = 400;
 
 /// Every kind of record in the search index. An uploaded file that was filed
 /// as a report is a `document` there, not an `item`.
-pub const SEARCH_KINDS: &[&str] = &["event", "entity", "item", "document", "transaction", "metric", "analyte"];
+pub const SEARCH_KINDS: &[&str] = &["event", "entity", "item", "document", "transaction", "record", "metric", "analyte"];
 
 const SEARCH_COLUMNS: &str = "search_fts.kind, search_fts.ref_id, search_fts.local_date, search_fts.title";
 const SEARCH_JOINS: &str = "FROM search_fts
@@ -353,6 +353,16 @@ impl<'c> QueryService<'c> {
             })?
             .collect::<rusqlite::Result<Vec<_>>>()?;
 
+        let mut records = Vec::new();
+        for c in self.dict.collections() {
+            let (count, first, last): (i64, Option<String>, Option<String>) = self.conn.query_row(
+                "SELECT count(*), min(local_date), max(local_date) FROM v_records WHERE collection = ?1",
+                [&c.id],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )?;
+            records.push(json!({ "collection": c.id, "view": c.view(), "count": count, "first_date": first, "last_date": last }));
+        }
+
         let mut latest = Vec::new();
         for code in KEY_METRICS {
             let def = codes::metric(code).expect("key metrics are defined");
@@ -398,6 +408,7 @@ impl<'c> QueryService<'c> {
             "events": events,
             "transactions": transactions,
             "items": items,
+            "records": records,
             "latest": latest,
             "documents": {
                 "count": documents, "first_report": first_report, "last_report": last_report,

@@ -762,7 +762,7 @@ views.files = async () => {
           it.lat !== null && it.lat !== undefined ? `at ${fmtNumber(it.lat, 4)}, ${fmtNumber(it.lon, 4)}${it.place ? ` (${it.place})` : ''}` : null,
         ].filter(Boolean).join(' · '))),
       rawIdOf(it) ? h('button', { type: 'button', class: 'secondary', text: 'Original', onclick: () => downloadRaw(rawIdOf(it), it.file_name) }) : h('span'),
-      it.text ? h('span', { class: 'untrusted-label', text: 'Text from the file' }) : null,
+      it.text ? h('span', { class: 'untrusted-label', text: it.text_source === 'ocr' ? 'Text read from the image' : 'Text from the file' }) : null,
       it.text ? h('pre', { text: it.text }) : null)) : h('p', { class: 'empty', text: 'No files yet.' })),
     notes(d.notes),
   ];

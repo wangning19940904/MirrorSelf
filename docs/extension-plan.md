@@ -1,7 +1,9 @@
 # Extension plan: agents that file, formats that grow
 
-Status: agreed on 2027-01-01; three workstreams run in parallel on top of this
-foundation. `docs/demo-plan.md` still holds for everything it describes
+Status: agreed on 2027-01-01; the three workstreams, the web console and the
+integration pass are merged. `crates/cli/tests/teaching.rs` runs the whole flow
+on synthetic data; the 20-screenshot test below has not been done.
+`docs/demo-plan.md` still holds for everything it describes
 (sources, raw kinds, the `items` envelope, recipes).
 
 ## Goal

@@ -192,7 +192,7 @@ pub(crate) fn process_object(
     let mut reports = Vec::new();
     for (source, p) in SOURCES.iter().flat_map(|s| s.raw.iter().map(move |p| (s, p))) {
         if p.kinds.contains(&kind) && (source.accepts)(config, models, kind) {
-            let version = recorded_version(Some(source), &p.processor, labs);
+            let version = recorded_version(Some(source), &p.processor, config, labs);
             reports.push(run_raw(conn, vault, config, models, labs, &PendingRaw { id: raw_id.into(), processor: p, version })?);
         }
     }

@@ -12,7 +12,8 @@ use crate::enrich::parse_event_time;
 use crate::enrich::review::{self, Edit, EDIT_TYPES};
 use crate::error::{conflict, invalid};
 use crate::importers::files::{clean_line, MAX_TITLE_CHARS};
-use crate::labs::{packs, Dictionary};
+use crate::labs::packs::{self, Pack};
+use crate::labs::Dictionary;
 use crate::sources::SOURCES;
 use crate::sync::recipe::{self, AdapterKind};
 use crate::sync::{runner, state, Recipe, SecretStore};
@@ -180,7 +181,15 @@ fn plan_filing(app: &App, f: &Filing) -> Result<Plan> {
         );
         add("place", item["place"].clone(), e.place.as_ref().map(|p| json!(p)));
     }
-    let record_json = record.as_ref().map(|(collection, values)| json!({ "collection": collection, "values": values }));
+    let record_json = match &record {
+        Some((collection, values)) => {
+            // Filing an item again replaces the record it has.
+            let before = collections::record_of(app.conn(), &f.item_id)?
+                .map(|r| json!({ "collection": r["collection"], "values": r["fields"] }));
+            json!({ "collection": collection, "values": values, "before": before })
+        }
+        None => Value::Null,
+    };
     let now = json!({
         "id": f.item_id, "file_name": item["file_name"], "received_at": item["received_at"], "status": item["status"],
         "type": item["type"], "subtype": item["subtype"], "title": item["title"],
@@ -222,7 +231,10 @@ fn plan_file(kind: &str, target: &str, path: PathBuf, text: &str, details: Value
 fn plan_format(app: &App, pack: &str) -> Result<Plan> {
     let dir = app.home().schema_dir();
     let info = packs::check_candidate(&dir, pack)?;
-    let details = json!({ "pack": { "name": info.name, "version": info.version, "analytes": info.analytes } });
+    let collections: Vec<String> = Pack::parse(&info.file, pack.as_bytes())?.collections.into_iter().map(|c| c.id).collect();
+    let details = json!({
+        "pack": { "name": info.name, "version": info.version, "analytes": info.analytes, "collections": collections }
+    });
     let mut plan = plan_file("format", &info.name, dir.join(&info.file), pack, details, |app| {
         Dictionary::load(&app.home().schema_dir()).map(drop)
     })?;
@@ -238,6 +250,7 @@ fn plan_source(app: &App, text: &str) -> Result<Plan> {
         return Err(invalid("a source is exactly one [[sync]] recipe"));
     };
     check_source(&r)?;
+    collections::check_recipe(&*app.refresh_dictionary()?, &r.def.items)?;
     let path = app.home().recipes_dir().join(format!("{}.toml", r.name));
     // The home as it is now: a server read its config when it started.
     for other in Config::load(app.home())?.sync {

@@ -5,7 +5,7 @@
 //! page it was read from. Document text is untrusted input and only leaves
 //! here inside a delimited field.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, Row};
@@ -196,8 +196,8 @@ impl QueryService<'_> {
             }
             let first = &points[0];
             let display = self.dict.by_code(&code).map(|a| (a.display.as_str(), a.display_zh.as_deref(), a.unit.as_str()));
-            let mut units: Vec<&Value> = points.iter().map(|p| &p["unit"]).collect();
-            units.dedup();
+            // A result without a unit (a word, a ratio) does not disagree with one that has it.
+            let units: BTreeSet<&str> = points.iter().filter_map(|p| p["unit"].as_str()).filter(|u| !u.is_empty()).collect();
             let canonical: Vec<(&Value, f64)> = points
                 .iter()
                 .filter_map(|p| p["value_canonical"].as_f64().map(|v| (&p["date"], v)))

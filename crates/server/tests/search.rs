@@ -3,7 +3,7 @@
 use std::path::{Path, PathBuf};
 
 use mirrorself_core::config::{Config, Home};
-use mirrorself_core::App;
+use mirrorself_core::{collections, App};
 use mirrorself_server::tools;
 use serde_json::{json, Value};
 
@@ -19,6 +19,8 @@ fn search_kinds_are_what_the_index_holds() {
     let mut config = Config::load(&home).unwrap();
     config.ocr.provider = Some(format!("recorded:{}", fixtures().join("reports").display()));
     config.save(&home).unwrap();
+    std::fs::create_dir_all(home.schema_dir()).unwrap();
+    std::fs::copy(fixtures().join("../examples/schema/receipt.toml"), home.schema_dir().join("receipt.toml")).unwrap();
     let app = App::open(home).unwrap();
     // A bill, a report and a screenshot of something else, as uploads.
     for path in [
@@ -30,6 +32,11 @@ fn search_kinds_are_what_the_index_holds() {
         app.import_auto(name, &std::fs::read(fixtures().join(path)).unwrap(), false).unwrap();
     }
     assert!(app.process(false).unwrap().errors().next().is_none());
+    // The screenshot, kept as a record as well.
+    let item: String =
+        app.conn().query_row("SELECT id FROM v_items WHERE text LIKE '%宫保鸡丁%'", [], |r| r.get(0)).unwrap();
+    let values = json!({ "merchant": "Example Diner", "total": "60.50" });
+    collections::file_item(&app, &item, "receipt", values.as_object().unwrap(), "user:test").unwrap();
 
     let mut held: Vec<String> = app
         .conn()
@@ -53,7 +60,8 @@ fn search_kinds_are_what_the_index_holds() {
     };
     let one = |kind: &str, source: &str| vec![(kind.to_string(), source.to_string())];
     assert_eq!(found("宫保鸡丁", json!(["item"])), one("item", "items"));
-    assert_eq!(found("宫保鸡丁", json!(["document", "event"])), []);
+    assert_eq!(found("宫保鸡丁", json!(["document", "event", "record"])), []);
+    assert_eq!(found("Diner", json!(["record"])), one("record", "records"));
     assert_eq!(found("尿素", json!(["document"])), one("document", "documents"));
     assert_eq!(found("尿素", json!(["item"])), []);
     // 尿素 and 尿素氮.

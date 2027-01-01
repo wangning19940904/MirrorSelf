@@ -15,6 +15,7 @@ use rusqlite::{params, Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Map, Value};
 
+use crate::collections::OP_FILE;
 use crate::crypto::random_bytes;
 use crate::error::{conflict, invalid, not_found};
 use crate::importers::files::{clean_line, truncate_chars, MAX_TEXT_CHARS, MAX_TITLE_CHARS};
@@ -337,8 +338,8 @@ pub fn apply(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
     conn.execute("UPDATE item_annotations SET status = CASE WHEN valid = 1 THEN 'needs_review' ELSE 'invalid' END", [])?;
     conn.execute("DELETE FROM item_effective", [])?;
     let ops: Vec<(String, String, String)> = conn
-        .prepare("SELECT op, target, payload FROM ops_log WHERE op IN (?1, ?2, ?3) ORDER BY hlc, id")?
-        .query_map(params![OP_CONFIRM, OP_REJECT, OP_EDIT], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
+        .prepare("SELECT op, target, payload FROM ops_log WHERE op IN (?1, ?2, ?3, ?4) ORDER BY hlc, id")?
+        .query_map(params![OP_CONFIRM, OP_REJECT, OP_EDIT, OP_FILE], |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)))?
         .collect::<rusqlite::Result<_>>()?;
     let mut states: BTreeMap<String, State> = BTreeMap::new();
     let mut ignored = 0;
@@ -369,7 +370,8 @@ pub fn apply(conn: &Connection, _ctx: &GlobalCtx<'_>) -> Result<Value> {
                     st.confirmed = None;
                 }
             }
-            (OP_CONFIRM, None) => st.item = Some("confirmed"),
+            // Keeping an item as a record (`collections`) says what it is.
+            (OP_CONFIRM | OP_FILE, None) => st.item = Some("confirmed"),
             (OP_REJECT, None) => st.item = Some("rejected"),
             (OP_EDIT, _) => {
                 if let Some(Value::Object(fields)) = p.get("fields") {

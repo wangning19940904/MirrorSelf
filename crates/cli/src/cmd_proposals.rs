@@ -182,6 +182,12 @@ fn render_proposal(v: &Value) -> String {
         Some("format") => {
             let _ = writeln!(out, "It would {} the data format {}:", verb(change), quoted(&change["pack"]["name"]));
             line(&mut out, "version", &quoted(&change["pack"]["version"]));
+            for id in rows(&change["pack"]["collections"]) {
+                line(&mut out, "records", &format!("a kind of record named {}", quoted(id)));
+            }
+            if change["pack"]["analytes"].as_u64() > Some(0) {
+                line(&mut out, "lab tests", &change["pack"]["analytes"].to_string());
+            }
             line(&mut out, "file", &file_line(change));
             render_file(&mut out, change);
         }
@@ -231,9 +237,18 @@ fn render_filing(out: &mut String, change: &Value) {
     let record = &change["record"];
     if !record.is_null() {
         let _ = writeln!(out, "and keep it as a record in the format {}:", quoted(&record["collection"]));
-        for (key, value) in record["values"].as_object().into_iter().flatten() {
-            line(out, &quoted(&Value::String(key.clone())), &quoted(value));
+        render_values(out, &record["values"]);
+        let before = &record["before"];
+        if !before.is_null() {
+            let _ = writeln!(out, "That REPLACES the record it has now, in the format {}:", quoted(&before["collection"]));
+            render_values(out, &before["values"]);
         }
+    }
+}
+
+fn render_values(out: &mut String, values: &Value) {
+    for (key, value) in values.as_object().into_iter().flatten() {
+        line(out, &quoted(&Value::String(key.clone())), &quoted(value));
     }
 }
 

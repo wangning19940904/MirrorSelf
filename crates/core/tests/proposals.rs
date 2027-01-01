@@ -256,7 +256,7 @@ fn a_format_is_written_when_it_is_approved_and_replaced_only_as_a_change() {
         shown["change"],
         json!({
             "kind": "format", "file": file, "before": null, "after": PACK,
-            "pack": { "name": "hormones", "version": "1.0.0", "analytes": 1 }
+            "pack": { "name": "hormones", "version": "1.0.0", "analytes": 1, "collections": [] }
         })
     );
     assert!(!file.exists());
