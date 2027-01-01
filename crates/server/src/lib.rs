@@ -2,8 +2,9 @@
 //! server. Both, and the CLI's `agent` commands, call the same tools over
 //! `QueryService`, so scopes, results and audit entries match whichever way
 //! a client connects. `upload` adds the phone upload page and its pairing
-//! flow.
+//! flow; `console` the web console.
 
+pub mod console;
 pub mod mcp;
 mod propose;
 pub mod rest;

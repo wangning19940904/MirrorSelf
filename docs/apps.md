@@ -1,0 +1,35 @@
+# Web console
+
+A way to look at a home without an agent. It is a client of the REST API
+(`/v1`), so it sees exactly what an API client sees, its reads are written to
+the audit log, and it adds no new way in.
+
+| Section | What it shows | Endpoints |
+| --- | --- | --- |
+| Overview | Latest key values with their 28-day baselines, what the vault holds, notable days, devices, coverage | `overview`, `timeline?types=metric_deviation` |
+| Timeline | Every source on one line, grouped by day, filterable by type and range | `timeline` |
+| Metrics | A chart per metric with its baseline and the days 2 SD or more from it; metrics can be stacked on the same dates | `metrics`, `metrics/{code}/series` |
+| Money | Counted spend, daily spend, categories, merchants, every transaction | `transactions`, `metrics/ms:spend/series` |
+| Labs | Reports and imaging studies with what was recognised about them, and each analyte across reports with each report's own printed range, flag and panel | `documents`, `labs`, `labs/compare` |
+| Review | Extracted lab values held back, with confirm, edit and reject | `review`, `POST review/{id}` |
+| Files | Documents, notes and photos with the text and place read from them | `items?include_text=true` |
+| Search | Full-text search | `search` |
+| Audit log | Who read what | `audit` |
+
+Health guardrails hold here too: flags and ranges are shown as printed on the
+report, never judged, and wording stays descriptive (values, baselines,
+standard deviations). Lab values are never rounded.
+
+## How it is served
+
+Served by `mirrorself serve` next to the REST API, at
+`http://127.0.0.1:12500/`. Keep that address on loopback (`serve` warns about
+any other); the LAN upload listener does not serve the console. The page, `console.js` and
+`console.css` are static and contain no data. The script asks for the API
+token, keeps it in session storage (local storage only if "Remember on this
+browser" is ticked), and sends it as a bearer token.
+
+The content security policy allows scripts and styles from the page's own
+origin only, and the script inserts everything from the API as text: titles,
+file text and merchant names come from imported files. "Original" downloads
+the decrypted file from `/v1/raw/{id}`.
