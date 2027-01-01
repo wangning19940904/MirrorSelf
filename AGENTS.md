@@ -32,6 +32,10 @@ review, no unflagged errors) runs in `cargo test`; for a per-file report:
 cargo run -q -p mirrorself-cli -- dev eval-reports fixtures/reports/eval
 ```
 
+The web console (`crates/server/assets/console`) uses nothing but the REST
+API; render API data as text, never as HTML, and keep its content security
+policy as strict as it is (`console.rs`).
+
 The index uses SQLCipher (`rusqlite` with `bundled-sqlcipher`). On macOS it
 builds against CommonCrypto or Homebrew OpenSSL; on Linux install the OpenSSL
 development package.
