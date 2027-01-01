@@ -5,6 +5,7 @@
 //! flow.
 
 pub mod mcp;
+mod propose;
 pub mod rest;
 pub mod tools;
 pub mod upload;

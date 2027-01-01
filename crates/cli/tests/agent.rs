@@ -20,6 +20,10 @@ const TOOLS: &[&str] = &[
     "query_transactions",
     "query_items",
     "run_sql",
+    "propose_filing",
+    "propose_format",
+    "propose_source",
+    "list_proposals",
 ];
 
 fn mirrorself(home: &Path, args: &[&str], stdin: Option<&str>) -> Output {
@@ -130,6 +134,16 @@ fn the_guide_and_tool_list_need_no_home() {
     let command = format!("{} --home '{}' agent call", env!("CARGO_BIN_EXE_mirrorself"), home.display());
     assert!(guide.contains(&command), "{guide}");
     assert!(!guide.contains("COMMAND"));
+    // What an agent must know before it proposes anything.
+    for rule in [
+        "query_items with status 'needs_review'",
+        "read mirrorself://schema first",
+        "run that command or tool yourself once",
+        "Never put a password, token or other secret in a proposal",
+        "never run `mirrorself proposals approve`",
+    ] {
+        assert!(guide.contains(rule), "{rule}");
+    }
     assert!(guide.contains("agent schema` prints what the tools call `mirrorself://schema`"));
     assert!(!home.exists());
 

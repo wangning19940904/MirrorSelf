@@ -6,7 +6,7 @@ use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
 use crate::enrich::ModelConfig;
-use crate::sync::Recipe;
+use crate::sync::{recipe, Recipe};
 
 /// Public HTTP origin of MirrorSelf's reserved port block (12500–12599 in
 /// the host's service registry). Loopback only; see AGENTS.md.
@@ -64,6 +64,13 @@ impl Home {
         self.root.join("schema")
     }
 
+    /// Where sync recipes live that are not in `mirrorself.toml`: `*.toml`
+    /// files of `[[sync]]` tables, among them the sources the user approved
+    /// (`proposals`). Optional; read with the config.
+    pub fn recipes_dir(&self) -> PathBuf {
+        self.root.join("recipes")
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.config_path().exists() && self.key_path().exists()
     }
@@ -82,7 +89,8 @@ pub struct Config {
     /// Optional model for files that rules cannot read (`[model]`).
     #[serde(default, skip_serializing_if = "ModelConfig::is_unset")]
     pub model: ModelConfig,
-    /// Scheduled sync recipes (`[[sync]]`).
+    /// Scheduled sync recipes: the `[[sync]]` tables here, then those in
+    /// `<home>/recipes/` (`Recipe::file` tells them apart).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync: Vec<Recipe>,
     /// OCR and extraction for checkup reports (`[ocr]`).
@@ -217,11 +225,17 @@ impl Config {
         let path = home.config_path();
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let mut config: Self = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        config.sync.extend(recipe::read_dir(&home.recipes_dir())?);
+        Ok(config)
     }
 
+    /// Writes `mirrorself.toml`. Recipes from `<home>/recipes/` stay in
+    /// their own files.
     pub fn save(&self, home: &Home) -> Result<()> {
-        let text = toml::to_string_pretty(self)?;
+        let mut own = self.clone();
+        own.sync.retain(|r| r.file.is_none());
+        let text = toml::to_string_pretty(&own)?;
         std::fs::write(home.config_path(), text)?;
         Ok(())
     }

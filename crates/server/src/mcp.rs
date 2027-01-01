@@ -1,7 +1,8 @@
 //! MCP server over stdio (newline-delimited JSON-RPC 2.0).
 //!
-//! Read-only: the tools in [`crate::tools`], the `mirrorself://schema`
-//! resource, and two prompts. The OS user is the trust boundary for stdio;
+//! The tools in [`crate::tools`], the `mirrorself://schema` resource, and two
+//! prompts. Nothing here changes the user's data: an agent can read, and
+//! propose changes that wait for the user. The OS user is the trust boundary for stdio;
 //! remote MCP over Streamable HTTP with OAuth 2.1 grants comes in M4.
 
 use std::io::{BufRead, Write};
@@ -137,6 +138,9 @@ pub fn handle(app: &App, session: &mut Session, msg: Value) -> Option<Value> {
             if params["uri"].as_str() != Some(SCHEMA_URI) {
                 return Some(error(id, -32002, "resource not found"));
             }
+            // A session outlives a format the user approves meanwhile. Packs
+            // that do not load leave the ones read before in use.
+            let _ = app.refresh_dictionary();
             match app.query().schema_doc() {
                 Ok(text) => ok(
                     id,

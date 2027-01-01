@@ -38,18 +38,25 @@ All of them accept `--json`. `sync run` exits non-zero when a recipe failed
 (1) or is paused or refused (6). `sync run --due` from cron or launchd works
 as well as the daemon; both use the same state.
 
+The daemon reads the recipes again before every round, at least once a minute,
+so a recipe you add, change or remove counts without a restart. If they do not
+load, it says so once and goes on with those it has.
+
 ## Recipe reference
 
-Recipes are `[[sync]]` tables in `mirrorself.toml`. They are checked when
-the file is read, and a bad recipe stops `mirrorself` with an error naming
-the recipe and the field.
+Recipes are `[[sync]]` tables in `mirrorself.toml` or in any `*.toml` file in
+`<home>/recipes/`, which may hold nothing else. They are checked when the file
+is read, and a bad recipe stops `mirrorself` with an error naming the recipe
+and the field. Names are unique across all of these files; a clash is an error
+that names both places. A source that an agent proposed and you approved is
+`<home>/recipes/<name>.toml` ([Proposals](proposals.md)).
 
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Unique; `a-z`, `0-9`, `_`, `-`. |
 | `adapter` | yes | `mcp` or `cli`. |
 | `source` | yes | `raw_objects.source` of what is stored, e.g. `github`. |
-| `kind` | yes | `raw_objects.kind`: `mcp_response`, `cli_response`, or a typed kind such as `feishu_calendar_events`. The kind picks the parser. |
+| `kind` | yes | `raw_objects.kind`: `mcp_response`, `cli_response`, or a typed kind such as `feishu_calendar_events`. The kind picks the parser. Kinds that hold your decisions or a model's answers are refused. |
 | `interval` | yes | How often the recipe is due: `30s`, `15m`, `1h`, `1d`, `1w`. At least `1m`. |
 | `overlap` | no | How far each window reaches back before the cursor (default `0s`). Records in the overlap come back again; see de-duplication below. |
 | `lookback` | no | Length of the first window, before there is a cursor (default `7d`). |
@@ -358,7 +365,7 @@ the records once the mapping or the pack is right.
 - **Secrets stay sealed.** Tokens are set with `sync secret set` (stdin or an
   environment variable) and stored in `<home>/sync-secrets.json`, each value
   AES-256-GCM-sealed under a key derived from the vault key, bound to its
-  name. `mirrorself.toml` only holds `${secret:<name>}` references; a
+  name. A recipe only holds `${secret:<name>}` references; a
   credential-looking header or environment variable with a literal value is
   rejected. Secrets are only allowed in headers and environment variables,
   never in arguments (other processes can read arguments). HTTP requests go

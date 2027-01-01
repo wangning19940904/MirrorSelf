@@ -41,6 +41,22 @@ pub struct RunOutcome {
 }
 
 impl RunOutcome {
+    fn new(recipe: &str, status: &str) -> Self {
+        Self {
+            recipe: recipe.into(),
+            status: status.into(),
+            run_id: None,
+            window_from: None,
+            window_to: None,
+            raw_id: None,
+            created: None,
+            bytes: None,
+            protocol: None,
+            error: None,
+            process: None,
+        }
+    }
+
     pub fn is_ok(&self) -> bool {
         self.status == "ok"
     }
@@ -60,12 +76,17 @@ struct Fetched {
     protocol: Option<String>,
 }
 
-/// Recipe names must be unique.
+/// Recipe names must be unique, in `mirrorself.toml` and `<home>/recipes/`
+/// together.
 pub fn check_config(config: &Config) -> Result<()> {
-    let mut seen = std::collections::BTreeSet::new();
+    let mut seen: BTreeMap<&str, &Recipe> = BTreeMap::new();
     for r in &config.sync {
-        if !seen.insert(r.name.as_str()) {
-            return Err(invalid(format!("two [[sync]] recipes are named '{}'; names must be unique", r.name)));
+        if let Some(first) = seen.insert(&r.name, r) {
+            let places = match (&first.file, &r.file) {
+                (None, None) => String::new(),
+                _ => format!(", one in {} and one in {}", first.place(), r.place()),
+            };
+            return Err(invalid(format!("two [[sync]] recipes are named '{}'{places}; names must be unique", r.name)));
         }
     }
     Ok(())
@@ -76,7 +97,7 @@ pub fn find_recipe<'a>(config: &'a Config, name: &str) -> Result<&'a Recipe> {
     config.sync.iter().find(|r| r.name == name).ok_or_else(|| {
         let known: Vec<&str> = config.sync.iter().map(|r| r.name.as_str()).collect();
         not_found(format!(
-            "no sync recipe named '{name}' in mirrorself.toml{}",
+            "no sync recipe named '{name}' in mirrorself.toml or recipes/{}",
             if known.is_empty() { String::new() } else { format!(" (recipes: {})", known.join(", ")) }
         ))
     })
@@ -122,19 +143,7 @@ pub fn run_recipe(app: &App, name: &str, now: DateTime<Utc>) -> Result<RunOutcom
     let recipe = find_recipe(app.config(), name)?;
     let conn = app.conn();
     let mut st = state::load(conn, name)?;
-    let mut outcome = RunOutcome {
-        recipe: name.to_string(),
-        status: "paused".into(),
-        run_id: None,
-        window_from: None,
-        window_to: None,
-        raw_id: None,
-        created: None,
-        bytes: None,
-        protocol: None,
-        error: None,
-        process: None,
-    };
+    let mut outcome = RunOutcome::new(name, "paused");
     if st.paused {
         outcome.error = st.paused_reason.clone();
         return Ok(outcome);
@@ -388,6 +397,7 @@ pub fn list(app: &App, now: DateTime<Utc>) -> Result<Value> {
         };
         rows.push(json!({
             "name": r.name,
+            "written_in": r.place(),
             "adapter": r.def.adapter,
             "source": r.def.source,
             "kind": r.def.kind,
@@ -403,16 +413,47 @@ pub fn list(app: &App, now: DateTime<Utc>) -> Result<Value> {
     Ok(json!({ "count": rows.len(), "recipes": rows }))
 }
 
+/// The home opened again if its recipes are no longer the ones `app` was
+/// opened with.
+fn reopen_if_changed(app: &App) -> Result<Option<App>> {
+    let config = Config::load(app.home())?;
+    check_config(&config)?;
+    if config.sync == app.config().sync {
+        return Ok(None);
+    }
+    App::open(app.home().clone()).map(Some)
+}
+
 /// Runs due recipes until `stop` returns true, sleeping between rounds.
 /// `report` sees every outcome.
+///
+/// The recipes are read again before every round, so one the user approved,
+/// changed or removed counts within a minute, without a restart. Recipes
+/// that do not load are reported once, and the daemon goes on with those it
+/// has: the user may be in the middle of editing one.
 pub fn daemon(app: &App, stop: &dyn Fn() -> bool, report: &mut dyn FnMut(&RunOutcome)) -> Result<()> {
     check_config(app.config())?;
     if app.config().sync.is_empty() {
-        return Err(denied("no [[sync]] recipes in mirrorself.toml; nothing to run"));
+        return Err(denied("no [[sync]] recipes in mirrorself.toml or recipes/; nothing to run"));
     }
+    let mut reopened: Option<App> = None;
+    let mut problem: Option<String> = None;
     while !stop() {
-        let now = Utc::now();
-        for outcome in run_due(app, now)? {
+        match reopen_if_changed(reopened.as_ref().unwrap_or(app)) {
+            Ok(fresh) => {
+                reopened = fresh.or(reopened);
+                problem = None;
+            }
+            Err(e) => {
+                let message = format!("the recipes cannot be read again, so the ones read before stay in use: {e:#}");
+                if problem.as_ref() != Some(&message) {
+                    report(&RunOutcome { error: Some(message.clone()), ..RunOutcome::new("(recipes)", "error") });
+                    problem = Some(message);
+                }
+            }
+        }
+        let app = reopened.as_ref().unwrap_or(app);
+        for outcome in run_due(app, Utc::now())? {
             report(&outcome);
         }
         // Sleep until the next recipe is due, waking at least once a minute.

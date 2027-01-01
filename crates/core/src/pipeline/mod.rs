@@ -177,6 +177,28 @@ pub fn process(
     Ok(report)
 }
 
+/// Runs the per-object processors on one raw object and no whole-index
+/// stage. Only for objects that no stage reads, such as what an agent
+/// proposes: [`process`] would recompute every daily metric for them.
+pub(crate) fn process_object(
+    conn: &Connection,
+    vault: &Vault,
+    config: &Config,
+    models: &dyn ModelProvider,
+    labs: &Dictionary,
+    raw_id: &str,
+    kind: &str,
+) -> Result<Vec<RunReport>> {
+    let mut reports = Vec::new();
+    for (source, p) in SOURCES.iter().flat_map(|s| s.raw.iter().map(move |p| (s, p))) {
+        if p.kinds.contains(&kind) && (source.accepts)(config, models, kind) {
+            let version = recorded_version(Some(source), &p.processor, labs);
+            reports.push(run_raw(conn, vault, config, models, labs, &PendingRaw { id: raw_id.into(), processor: p, version })?);
+        }
+    }
+    Ok(reports)
+}
+
 pub(crate) fn insert_raw(conn: &Connection, vault: &Vault, id: &str, meta: &RawMeta) -> Result<bool> {
     let n = conn.execute(
         "INSERT OR IGNORE INTO raw_objects

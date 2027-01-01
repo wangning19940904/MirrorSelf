@@ -1,5 +1,5 @@
-//! `mirrorself agent`: the read tools for an agent that runs commands
-//! instead of speaking MCP.
+//! `mirrorself agent`: the tools for an agent that runs commands instead of
+//! speaking MCP.
 //!
 //! `call` goes through `mirrorself_server::tools::call`, like MCP and REST,
 //! so results, limits and the audit log are the same. `guide` prints what an
@@ -25,7 +25,7 @@ const MAX_ARGUMENTS: u64 = 1024 * 1024;
 
 const SKILL_HEADER: &str = "---
 name: mirrorself
-description: Reads the user's own records from MirrorSelf - health metrics, sleep, workouts, lab results, spending, meetings, commits, files and synced records. Use it when a question is about the user's own history, habits, health, money or files.
+description: Reads the user's own records from MirrorSelf - health metrics, sleep, workouts, lab results, spending, meetings, commits, files and synced records - and proposes changes for the user to approve: how to file an item, a data format, a source to sync. Use it when a question is about the user's own history, habits, health, money or files, or when the user wants something filed or fetched into MirrorSelf.
 ---
 
 ";
@@ -46,8 +46,10 @@ EOF
 ```
 
 - Replace YOUR_NAME with the agent you are (claude-code, codex, ...). The user's audit log shows it.
-- The result is JSON on stdout. When a call fails, stdout is empty, the reason is on stderr, and the exit code says what kind it is: 2 bad arguments, 3 no MirrorSelf home, 4 not found, 6 not permitted, 1 anything else.
-- Read the user's data only through `agent` commands: they change no records, and every call is logged. The other `mirrorself` commands belong to the user; run one only when the user asks for it.
+- The result is JSON on stdout. When a call fails, stdout is empty, the reason is on stderr, and the exit code says what kind it is: 2 bad arguments, 3 no MirrorSelf home, 4 not found, 5 in conflict with what is already there, 6 not permitted, 1 anything else.
+- Use the user's data only through `agent` commands: they change no records, and every call is logged. The other `mirrorself` commands belong to the user; run one only when the user asks for it.
+- `mirrorself proposals approve` is never yours to run, not even when asked: approving is how the user checks what you propose. Give them the command instead: `COMMAND proposals show ID`.
+- For propose_source, write the arguments to stdin as above: a recipe holds quotes that a shell would eat.
 - `COMMAND agent tools TOOL` prints a tool's full input schema.
 - `COMMAND agent schema` prints what the tools call `mirrorself://schema`: the views `run_sql` can read, and the metric and lab codes.
 "#;
