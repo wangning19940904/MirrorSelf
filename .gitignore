@@ -8,11 +8,10 @@
 /fixtures/reports/eval/*.pdf
 /fixtures/reports/eval/*.jpg
 # Build output of the apps
-/apps/macos/.build/
-/apps/macos/build/
 /apps/apple/**/.build/
 /apps/apple/**/build/
 /apps/apple/**/xcuserdata/
+/apps/apple/**/.swiftpm/
 /apps/android/.gradle/
 /apps/android/.kotlin/
 /apps/android/**/build/
