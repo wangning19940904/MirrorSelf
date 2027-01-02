@@ -23,7 +23,8 @@ StateDirectoryMode=0700
 UMask=0077
 
 # It answers the tunnel on this machine and calls nobody: even a bug could
-# not send the vault anywhere.
+# not send the vault anywhere. Google sign-in needs one way out; open it with
+# a proxy, not by removing these lines: docs/google-sign-in.md.
 IPAddressDeny=any
 IPAddressAllow=localhost
 

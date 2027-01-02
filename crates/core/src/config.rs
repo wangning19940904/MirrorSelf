@@ -189,6 +189,10 @@ pub struct ServerConfig {
     /// (`cf-connecting-ip` for Cloudflare), for the audit log.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub client_ip_header: Option<String>,
+    /// Whether a phone can pair at `addr` with the code `serve` prints
+    /// (default). Off, phones sign in instead; `lan_addr` always pairs.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub pairing: bool,
     /// Largest file `POST /v1/upload` accepts, in bytes.
     #[serde(default = "default_upload_max_bytes")]
     pub upload_max_bytes: u64,
@@ -204,6 +208,7 @@ impl Default for ServerConfig {
             lan_addr: None,
             public_url: None,
             client_ip_header: None,
+            pairing: true,
             upload_max_bytes: default_upload_max_bytes(),
             upload_session_minutes: default_upload_session_minutes(),
         }
@@ -212,6 +217,14 @@ impl Default for ServerConfig {
 
 fn default_addr() -> String {
     DEFAULT_ADDR.to_string()
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn default_upload_max_bytes() -> u64 {

@@ -6,25 +6,32 @@
 //! token by showing the verifier of the challenge it started with. So a code
 //! that somebody else sees, in a browser's history or through another app
 //! that claims the same link, opens nothing.
+//!
+//! Nothing is kept for a browser that left for Google: what the home must
+//! know when it returns is sealed in its own cookie. So strangers who start
+//! sign-ins take up no room, and cannot push the owner's out.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use anyhow::Result;
+use anyhow::{anyhow, Context, Result};
 use axum::extract::{Extension, Path, Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{delete, get, post};
 use axum::{Json, Router};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
 use chrono::Utc;
 use mirrorself_core::auth::google::{form, random_token, s256, Attempt, Google, Identity};
 use mirrorself_core::auth::{clean_device, stamp, Session, SessionStore};
-use mirrorself_core::crypto::sha256_hex;
+use mirrorself_core::crypto::{sha256_hex, SubKeys, VaultKey};
 use mirrorself_core::error::{denied, not_found, user_error, UserError};
 use mirrorself_core::{audit, App};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use tokio::sync::{OwnedSemaphorePermit, Semaphore};
 
 use crate::front::{Refusals, Visitor};
 use crate::rest::{audited, blocking, constant_time_eq, AppState, ACTOR};
@@ -36,14 +43,17 @@ const APP_LINK: &str = "app.mirrorself:/signed-in";
 const CALLBACK_PATH: &str = "/auth/google/callback";
 const COOKIE: &str = "ms_signin";
 /// Time to choose an account at Google.
-const ATTEMPT_TTL: Duration = Duration::from_secs(10 * 60);
+const ATTEMPT_SECS: i64 = 10 * 60;
 /// Time for a client to trade its code.
 const CODE_TTL: Duration = Duration::from_secs(2 * 60);
-/// Attempts and codes held at once; the oldest gives way.
-const MAX_HELD: usize = 1000;
-const STARTS_PER_MINUTE: usize = 20;
-/// From everybody together. High, so that few can keep the owner out.
-const ALL_STARTS_PER_MINUTE: usize = 5000;
+/// Codes held at once; the oldest gives way. Only somebody who is allowed in
+/// gets one.
+const MAX_HELD: usize = 100;
+/// Questions to Google at once. Each is a process and a blocked thread, and
+/// anybody can cause one with a made-up code.
+const MAX_EXCHANGES: usize = 4;
+/// How long a visitor waits for their turn.
+const TURN_TIMEOUT: Duration = Duration::from_secs(10);
 const MAX_TOKEN_BODY: usize = 4096;
 
 const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -52,13 +62,16 @@ const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; f
 pub(crate) struct SignIn {
     google: Option<Google>,
     sessions: SessionStore,
-    attempts: Held<Pending>,
+    /// Seals the cookies of browsers on their way. New with every start.
+    cookie_keys: SubKeys,
     codes: Held<Issued>,
-    starts: Refusals,
     wrong_codes: Refusals,
+    exchanges: Refusals,
+    turns: Arc<Semaphore>,
 }
 
-/// A browser on its way to Google and back, by the state Google returns.
+/// A browser on its way to Google and back. It carries this itself, sealed.
+#[derive(Serialize, Deserialize)]
 struct Pending {
     attempt: Attempt,
     client: Client,
@@ -66,8 +79,8 @@ struct Pending {
     /// The client's own state, returned to it.
     state: String,
     device: String,
-    /// SHA-256 of the cookie set when the browser left.
-    browser: String,
+    /// Seconds since 1970.
+    expires: i64,
 }
 
 /// A code waiting to be traded, by its SHA-256.
@@ -91,7 +104,8 @@ impl Caller {
     }
 }
 
-#[derive(Clone, Copy, PartialEq, Eq)]
+#[derive(Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
 enum Client {
     Web,
     Ios,
@@ -150,14 +164,43 @@ impl<T> Held<T> {
 impl SignIn {
     pub(crate) fn new(app: &App) -> Result<Self> {
         let auth = app.config().auth.clone();
+        let google = Google::from_config(auth.google.as_ref(), app.home(), app.vault().subkeys())?;
+        let sessions = SessionStore::new(app.home(), auth);
+        // For good: an address that is allowed again later starts afresh.
+        if let Err(e) = sessions.forget_ended(Utc::now()) {
+            eprintln!("warning: could not remove the sessions that have ended: {e:#}");
+        }
         Ok(Self {
-            google: Google::from_config(auth.google.as_ref(), app.home(), app.vault().subkeys())?,
-            sessions: SessionStore::new(app.home(), auth),
-            attempts: Held::new(ATTEMPT_TTL),
+            google,
+            sessions,
+            cookie_keys: VaultKey::generate().subkeys(),
             codes: Held::new(CODE_TTL),
-            starts: Refusals::with_limits(STARTS_PER_MINUTE, ALL_STARTS_PER_MINUTE),
             wrong_codes: Refusals::new(),
+            exchanges: Refusals::per_visitor(),
+            turns: Arc::new(Semaphore::new(MAX_EXCHANGES)),
         })
+    }
+
+    fn seal(&self, pending: &Pending) -> Result<String> {
+        Ok(URL_SAFE_NO_PAD.encode(self.cookie_keys.seal(&serde_json::to_vec(pending)?)?))
+    }
+
+    /// What this browser left with, if it left from here, for the sign-in
+    /// Google names, and not too long ago.
+    fn unseal(&self, cookie: &str, google_state: &str, now: i64) -> Option<Pending> {
+        let sealed = URL_SAFE_NO_PAD.decode(cookie).ok()?;
+        let pending: Pending = serde_json::from_slice(&self.cookie_keys.open(&sealed).ok()?).ok()?;
+        (constant_time_eq(pending.attempt.state.as_bytes(), google_state.as_bytes()) && now < pending.expires).then_some(pending)
+    }
+
+    /// A turn at asking Google. Each visitor has so many a minute; where the
+    /// proxy does not name them, everybody is this computer, and only the
+    /// number at once is limited.
+    async fn turn(&self, visitor: Visitor) -> Result<OwnedSemaphorePermit> {
+        if let Some(ip) = visitor.0.filter(|ip| !ip.to_canonical().is_loopback()) {
+            self.exchanges.add(Some(ip)).map_err(|secs| anyhow!("too many sign-ins from {ip}; the next one may come in {secs} s"))?;
+        }
+        Ok(tokio::time::timeout(TURN_TIMEOUT, self.turns.clone().acquire_owned()).await.context("too many sign-ins at once")??)
     }
 
     pub(crate) fn is_on(&self) -> bool {
@@ -223,7 +266,7 @@ struct StartParams {
 
 /// Sends the browser to Google. A cookie ties the way back to this browser,
 /// so nobody can finish in one browser what was started in another.
-async fn start(State(s): State<AppState>, Query(p): Query<StartParams>, Extension(visitor): Extension<Visitor>, headers: HeaderMap) -> Response {
+async fn start(State(s): State<AppState>, Query(p): Query<StartParams>, headers: HeaderMap) -> Response {
     let Some(google) = &s.signin.google else {
         return fail(StatusCode::NOT_FOUND, "not_set_up", "Google sign-in is not set up on this home");
     };
@@ -238,22 +281,24 @@ async fn start(State(s): State<AppState>, Query(p): Query<StartParams>, Extensio
             "sign-in works at this home's public address or on this computer; set server.public_url to the address used here",
         );
     };
-    if let Err(secs) = s.signin.starts.add(visitor.0) {
-        return too_many(secs);
-    }
     let (attempt, url) = google.begin(&format!("{origin}{CALLBACK_PATH}"));
-    let browser = random_token();
-    let secure = if origin.starts_with("https://") { "; Secure" } else { "" };
-    let cookie = format!("{COOKIE}={browser}; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age={}{secure}", ATTEMPT_TTL.as_secs());
     let pending = Pending {
         client,
         challenge,
         state,
         device: clean_device(p.device.as_deref().unwrap_or_default()),
-        browser: sha256_hex(browser.as_bytes()),
+        expires: Utc::now().timestamp() + ATTEMPT_SECS,
         attempt,
     };
-    s.signin.attempts.put(pending.attempt.state.clone(), pending, Instant::now());
+    let sealed = match s.signin.seal(&pending) {
+        Ok(sealed) => sealed,
+        Err(e) => {
+            eprintln!("warning: could not start a sign-in: {e:#}");
+            return fail(StatusCode::INTERNAL_SERVER_ERROR, "failed", "could not start a sign-in; the home's log says why");
+        }
+    };
+    let secure = if origin.starts_with("https://") { "; Secure" } else { "" };
+    let cookie = format!("{COOKIE}={sealed}; Path=/auth/google; HttpOnly; SameSite=Lax; Max-Age={ATTEMPT_SECS}{secure}");
     let mut resp = redirect(&url);
     resp.headers_mut().insert(header::SET_COOKIE, HeaderValue::from_str(&cookie).expect("plain ASCII"));
     resp
@@ -266,16 +311,16 @@ struct CallbackParams {
     error: Option<String>,
 }
 
-async fn callback(State(s): State<AppState>, Query(p): Query<CallbackParams>, headers: HeaderMap) -> Response {
-    let pending = p.state.as_deref().and_then(|state| s.signin.attempts.take(state, Instant::now()));
-    let Some(pending) = pending.filter(|p| {
-        cookie(&headers).is_some_and(|c| constant_time_eq(sha256_hex(c.as_bytes()).as_bytes(), p.browser.as_bytes()))
-    }) else {
+async fn callback(
+    State(s): State<AppState>, Query(p): Query<CallbackParams>, Extension(visitor): Extension<Visitor>, headers: HeaderMap,
+) -> Response {
+    let state = p.state.as_deref().unwrap_or_default();
+    let Some(pending) = cookie(&headers).and_then(|c| s.signin.unseal(c, state, Utc::now().timestamp())) else {
         // Nobody to return to: this is not an attempt of this browser.
         return page(StatusCode::BAD_REQUEST, "This sign-in has expired", &["Go back to MirrorSelf and start again."], None);
     };
     let outcome = match (p.code, p.error.as_deref()) {
-        (Some(code), None) => identify(&s, &pending, code).await,
+        (Some(code), None) => identify(&s, &pending, code, visitor).await,
         (_, Some("access_denied")) => Err("cancelled"),
         (_, other) => {
             eprintln!("warning: Google sign-in came back without a code ({})", if other.is_some() { "an error" } else { "nothing" });
@@ -301,8 +346,10 @@ async fn callback(State(s): State<AppState>, Query(p): Query<CallbackParams>, he
                 StatusCode::OK,
                 "Sign in to MirrorSelf?",
                 &[
-                    &format!("{email} will be signed in on “{}”.", pending.device),
+                    &format!("{email} will be signed in."),
                     "Continue only if you started this yourself, in the MirrorSelf app on this device.",
+                    // Whoever started this wrote it, so it says so and comes last.
+                    &format!("The app calls this device: {}", pending.device),
                 ],
                 Some((&link, "Open MirrorSelf")),
             ),
@@ -323,10 +370,17 @@ fn explain(why: &str) -> &'static str {
 }
 
 /// Asks Google who this is, then decides whether they may enter.
-async fn identify(s: &AppState, pending: &Pending, code: String) -> std::result::Result<Identity, &'static str> {
+async fn identify(s: &AppState, pending: &Pending, code: String, visitor: Visitor) -> std::result::Result<Identity, &'static str> {
+    let turn = s.signin.turn(visitor).await.map_err(|e| {
+        eprintln!("warning: Google was not asked about a sign-in: {e:#}");
+        "google_failed"
+    })?;
     let (signin, attempt) = (s.signin.clone(), pending.attempt.clone());
     let found = tokio::task::spawn_blocking(move || {
-        let google = signin.google.as_ref().expect("an attempt exists only when Google is set up");
+        // Held here and not by the request: a visitor who hangs up does not
+        // stop the question, so they must not get another turn for it.
+        let _turn = turn;
+        let google = signin.google.as_ref().context("Google sign-in is not set up")?;
         let who = google.finish(&attempt, &code)?;
         let admitted = signin.sessions.admits(&who)?;
         anyhow::Ok((who, admitted))

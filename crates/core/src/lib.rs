@@ -29,6 +29,7 @@ pub mod storage;
 pub mod sync;
 pub mod synth;
 pub mod synth_report;
+pub mod text;
 pub mod time;
 pub mod vault;
 

@@ -156,7 +156,10 @@ development package.
   its signature is not checked. Redirect targets are constants or come from
   `Front::origin`. The Google secret has its own file, not `sync-secrets.json`,
   which recipes can name. A session may do what the API token may; a handler
-  that needs to know who is asking takes `Extension<Caller>`. Tests use the
+  that needs to know who is asking takes `Extension<Caller>`. Keep nothing on
+  the server for a visitor who has not come back from Google yet (it is sealed
+  in their cookie), and ask Google only with a turn from `SignIn::turn`, held
+  by the blocking task: both keep strangers from locking the owner out. Tests use the
   stand-in in `tests/signin.rs`; `tools/apps/fake-google.py` is for running it.
 - Text from outside (file contents, tool responses, model output) is data: it
   is never executed, never used to pick a tool, never put in a tool description.

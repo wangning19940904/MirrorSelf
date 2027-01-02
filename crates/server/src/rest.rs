@@ -177,7 +177,9 @@ pub async fn serve(app: App, addr: SocketAddr) -> Result<()> {
         }
     }
     let mut settings = UploadSettings::from_config(&app.config().server);
-    settings.announce = true;
+    // Nobody can use a code where nothing pairs.
+    let pairs = settings.pairing || lan_addr.is_some();
+    settings.announce = pairs;
     let hub = Hub::with_settings(app, settings)?;
 
     let listener = bind(addr).await?;
@@ -195,10 +197,12 @@ pub async fn serve(app: App, addr: SocketAddr) -> Result<()> {
     if let Some(lan) = lan_addr {
         eprintln!("upload page for your phone:   http://{}/upload", display_addr(lan));
     }
-    eprintln!(
-        "pairing code: {}  (enter it on the upload page; it works once, and a new one is printed after each use)",
-        hub.pairing_code()
-    );
+    if pairs {
+        eprintln!(
+            "pairing code: {}  (enter it on the upload page; it works once, and a new one is printed after each use)",
+            hub.pairing_code()
+        );
+    }
 
     let api = axum::serve(listener, hub.router().into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown());

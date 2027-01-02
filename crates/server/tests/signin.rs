@@ -5,6 +5,7 @@
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use axum::routing::post;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -38,6 +39,8 @@ struct Server {
     says: Arc<Mutex<Says>>,
     /// Bodies of the code exchanges Google saw.
     asked: Arc<Mutex<Vec<HashMap<String, String>>>>,
+    /// How long Google takes to answer.
+    slow: Arc<Mutex<Duration>>,
     _dir: tempfile::TempDir,
 }
 
@@ -84,11 +87,14 @@ async fn listen(router: axum::Router) -> SocketAddr {
 async fn server() -> Server {
     let says = Arc::new(Mutex::new(Says { status: 200, claims: json!({}) }));
     let asked = Arc::new(Mutex::new(Vec::new()));
-    let (s, a) = (says.clone(), asked.clone());
+    let slow = Arc::new(Mutex::new(Duration::ZERO));
+    let (s, a, w) = (says.clone(), asked.clone(), slow.clone());
     let fake = axum::Router::new().route(
         "/token",
         post(move |body: String| async move {
             a.lock().unwrap().push(params(&body));
+            let wait = *w.lock().unwrap();
+            tokio::time::sleep(wait).await;
             let says = s.lock().unwrap().clone();
             let part = |v: &Value| URL_SAFE_NO_PAD.encode(v.to_string());
             let token = format!("{}.{}.c2ln", part(&json!({ "alg": "RS256" })), part(&says.claims));
@@ -116,7 +122,7 @@ async fn server() -> Server {
     google::set_client_secret(&home, app.vault().subkeys(), "s3cret&more").unwrap();
     let (token, auth) = (app.api_token().unwrap(), app.config().auth.clone());
     let hub = Hub::new(app).unwrap();
-    Server { api: listen(hub.router()).await, lan: listen(hub.lan_router()).await, token, home, auth, says, asked, _dir: dir }
+    Server { api: listen(hub.router()).await, lan: listen(hub.lan_router()).await, token, home, auth, says, asked, slow, _dir: dir }
 }
 
 async fn send(addr: SocketAddr, method: &str, path: &str, host: &str, headers: &[(&str, &str)], body: &str) -> Reply {
@@ -168,8 +174,12 @@ impl Server {
     }
 
     async fn come_back(&self, left: &Left, query: &str) -> Reply {
+        self.come_back_from("203.0.113.7", left, query).await
+    }
+
+    async fn come_back_from(&self, ip: &str, left: &Left, query: &str) -> Reply {
         let path = format!("/auth/google/callback?state={}&{query}", left.google["state"]);
-        send(self.api, "GET", &path, PUBLIC, &[("Cookie", &left.cookie), ("CF-Connecting-IP", "203.0.113.7")], "").await
+        send(self.api, "GET", &path, PUBLIC, &[("Cookie", &left.cookie), ("CF-Connecting-IP", ip)], "").await
     }
 
     async fn trade(&self, code: &str, verifier: &str) -> Reply {
@@ -285,16 +295,99 @@ async fn a_sign_in_ends_in_the_browser_it_began_in() {
     let s = server().await;
     let left = s.leave("ios", &random_token()).await;
     s.vouch(&left, OWNER, "1");
-    for cookie in ["", "ms_signin=", "ms_signin=somebody-else"] {
-        let left = Left { google: s.leave("ios", &random_token()).await.google, cookie: cookie.into() };
+    // No cookie, a made-up one, one of another sign-in, one that was changed,
+    // and one of another home: none of them began this one.
+    let other = s.leave("ios", &random_token()).await.cookie;
+    let elsewhere = server().await.leave("ios", &random_token()).await.cookie;
+    let mut changed = left.cookie.clone();
+    changed.replace_range(40..41, if &changed[40..41] == "A" { "B" } else { "A" });
+    for cookie in ["", "ms_signin=", "ms_signin=somebody-else", &other, &elsewhere, &changed] {
+        let left = Left { google: left.google.clone(), cookie: cookie.into() };
         let r = s.come_back(&left, "code=x").await;
-        assert_eq!(r.status, 400);
+        assert_eq!(r.status, 400, "{cookie}");
         assert!(!r.text.contains("app.mirrorself:"), "{}", r.text);
     }
     let asked_before = s.asked.lock().unwrap().len();
     assert_eq!(asked_before, 0, "Google is not asked for them");
+    assert!(!left.cookie.contains(&left.google["state"]) && left.cookie.len() < 3000, "sealed, and short enough for a cookie");
     assert_eq!(s.come_back(&left, "code=x").await.status, 200);
-    assert_eq!(s.come_back(&left, "code=x").await.status, 400, "a state works once");
+}
+
+#[tokio::test]
+async fn strangers_cannot_keep_the_owner_out() {
+    let s = server().await;
+    let verifier = random_token();
+    let owner = s.leave("ios", &verifier).await;
+    // Many start, from one address too, after the owner has left for Google.
+    for _ in 0..1200 {
+        s.leave("ios", &verifier).await;
+    }
+    // And one sends made-up codes: a few reach Google, the rest do not.
+    s.says.lock().unwrap().status = 400;
+    for _ in 0..15 {
+        let junk = s.leave("web", &verifier).await;
+        let r = s.come_back_from("198.51.100.9", &junk, "code=junk").await;
+        assert_eq!(returned(&r, "web")["error"], "google_failed");
+    }
+    assert_eq!(s.asked.lock().unwrap().len(), 10);
+    s.vouch(&owner, OWNER, "1");
+    assert!(returned(&s.come_back(&owner, "code=x").await, "ios").contains_key("code"));
+}
+
+#[tokio::test]
+async fn google_is_asked_a_few_questions_at_once() {
+    let s = server().await;
+    *s.slow.lock().unwrap() = Duration::from_millis(1500);
+    s.says.lock().unwrap().status = 400;
+    // Twelve visitors with made-up codes, who hang up without waiting.
+    for i in 0..12 {
+        let junk = s.leave("web", "v").await;
+        let path = format!("/auth/google/callback?state={}&code=junk", junk.google["state"]);
+        let req = format!("GET {path} HTTP/1.1\r\nHost: {PUBLIC}\r\nCookie: {}\r\nCF-Connecting-IP: 198.51.100.{i}\r\n\r\n", junk.cookie);
+        let mut stream = tokio::net::TcpStream::connect(s.api).await.unwrap();
+        stream.write_all(req.as_bytes()).await.unwrap();
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+    tokio::time::sleep(Duration::from_millis(600)).await;
+    let asked = s.asked.lock().unwrap().len();
+    assert!((1..=4).contains(&asked), "{asked} at once");
+}
+
+#[tokio::test]
+async fn an_address_taken_off_the_list_does_not_come_back_with_its_sessions() {
+    let s = server().await;
+    let token = s.sign_in("ios").await["token"].as_str().unwrap().to_string();
+    let restart = |emails: Vec<String>| {
+        let mut config = Config::load(&s.home).unwrap();
+        config.auth.google.as_mut().unwrap().allowed_emails = emails;
+        config.save(&s.home).unwrap();
+        listen(Hub::new(App::open(s.home.clone()).unwrap()).unwrap().router())
+    };
+    let auth = format!("Bearer {token}");
+    let status = |api: SocketAddr| {
+        let auth = auth.clone();
+        async move { send(api, "GET", "/v1/auth/session", PUBLIC, &[("Authorization", &auth)], "").await.status }
+    };
+    assert_eq!(status(restart(vec![OWNER.into()]).await).await, 200, "a restart alone ends nothing");
+    assert_eq!(status(restart(vec!["partner@example.com".into()]).await).await, 401);
+    assert_eq!(status(restart(vec![OWNER.into()]).await).await, 401, "allowed again, not signed in again");
+}
+
+#[tokio::test]
+async fn pairing_can_be_turned_off() {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(dir.path().join("home"));
+    App::init(&home, "server", None).unwrap();
+    let mut config = Config::load(&home).unwrap();
+    assert!(config.server.pairing);
+    config.server.pairing = false;
+    config.save(&home).unwrap();
+    let hub = Hub::new(App::open(home).unwrap()).unwrap();
+    let (api, lan) = (listen(hub.router()).await, listen(hub.lan_router()).await);
+    let body = json!({ "code": hub.pairing_code() }).to_string();
+    let r = send(api, "POST", "/v1/pair", "localhost", &[], &body).await;
+    assert_eq!((r.status, r.json()["code"].as_str().unwrap().to_string()), (404, "pairing_off".into()));
+    assert_eq!(send(lan, "POST", "/v1/pair", "192.168.1.2:12501", &[], &body).await.status, 200, "that is what the LAN address is for");
 }
 
 #[tokio::test]
@@ -363,6 +456,8 @@ async fn the_page_for_the_apps_runs_nothing_and_shows_names_as_text() {
     let r = s.come_back(&left, "code=x").await;
     assert!(r.text.contains("Test &lt;b&gt;") && !r.text.contains("<b>") && !r.text.contains("<script"), "{}", r.text);
     assert!(r.text.contains(OWNER));
+    // The name comes from whoever began, so it stands by itself and last.
+    assert!(r.text.contains("<p>The app calls this device: Test &lt;b&gt;</p><a class=\"button\""), "{}", r.text);
     let csp = r.header("content-security-policy").unwrap();
     assert!(csp.starts_with("default-src 'none'; style-src 'self'") && !csp.contains("script-src"), "{csp}");
     assert_eq!(r.header("referrer-policy"), Some("no-referrer"));

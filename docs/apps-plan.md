@@ -60,7 +60,8 @@ Ends in one of two ways, for success and failure alike:
 
 - `client=web`: redirect to `/#/signed-in?code=…&state=…` or
   `/#/signed-in?error=<code>&state=…`
-- an app: a page that names the account and the device, with a button whose
+- an app: a page that names the account and, as the app's own words, the
+  device, with a button whose
   link is `app.mirrorself:/signed-in?code=…&state=…` (or `?error=…&state=…`).
   The address is fixed in the server; it is never taken from the request.
 

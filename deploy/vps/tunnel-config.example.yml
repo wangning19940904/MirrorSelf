@@ -1,6 +1,12 @@
 # /etc/mirrorself-tunnel/config.yml
 tunnel: 00000000-0000-0000-0000-000000000000
 ingress:
+  # Only to let the apps in without Access, after reading "The apps and
+  # Cloudflare Access" in docs/public-access.md. The first rule that matches
+  # applies, so it comes before the one below.
+  # - hostname: mirrorself.example.com
+  #   path: ^/(v1/|auth/|console\.css$)
+  #   service: http://127.0.0.1:12500
   - hostname: mirrorself.example.com
     service: http://127.0.0.1:12500
     originRequest:

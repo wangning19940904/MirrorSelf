@@ -13,11 +13,11 @@ serde.workspace = true
 serde_json.workspace = true
 axum.workspace = true
 chrono.workspace = true
-tokio = { workspace = true, features = ["time"] }
+base64.workspace = true
+tokio = { workspace = true, features = ["sync", "time"] }
 # Already in the dependency graph through axum; reads request bodies frame by frame.
 http-body-util = "0.1"
 
 [dev-dependencies]
-base64.workspace = true
 tempfile.workspace = true
 tokio = { workspace = true, features = ["rt-multi-thread", "macros", "net", "io-util"] }

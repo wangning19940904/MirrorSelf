@@ -46,7 +46,8 @@ upload_max_bytes = 67108864
 | Setting | What it does |
 |---|---|
 | `public_url` | Answers requests for that host name and loopback names only (421 otherwise), tells browsers to stay on HTTPS, and makes `serve` refuse any address but loopback |
-| `client_ip_header` | The header in which the proxy names the visitor. The audit log then shows `bearer-token@203.0.113.7`. Refused without `public_url`, because without a proxy anyone could send it |
+| `client_ip_header` | The header in which the proxy names the visitor. The audit log then shows `bearer-token@203.0.113.7`. The limits on wrong tokens and on [Google sign-in](google-sign-in.md) count per visitor only with it. Refused without `public_url`, because without a proxy anyone could send it |
+| `pairing` | `false`: no phone can pair at this address with a code; phones sign in instead. `lan_addr` still pairs |
 | `upload_max_bytes` | A file is held in memory while it is stored. Cloudflare's own limit is 100 MB on the free plan |
 
 Wrong tokens are written to the audit log as `sign_in`, `denied`, with the
@@ -117,15 +118,35 @@ them:
   Access stays as it is, and only your devices reach the home. `public_url`
   must be the `https://` name the apps use, so a home serves either this name
   or the public one.
-- **Let the apps' paths past Access:** in Zero Trust, a second self-hosted
-  application for the same host name with the paths `/v1/*`, `/auth/*` and
-  `/console.css`, and a policy with the action *Bypass* for everyone. The
-  console at `/` stays behind Access.
+- **Let the apps' paths past Access.** The console at `/` stays behind it.
 
-The second way removes a lock from the data. Anybody can then send requests to
-`/v1`, and what keeps them out is MirrorSelf's own check: a 256-bit token or a
-session started by an address in `allowed_emails`, with limits on wrong ones.
-Set up [Google sign-in](google-sign-in.md) and try it first, then decide.
+The second way removes a lock from the data: anybody can then send requests to
+`/v1`, Cloudflare does not log them, and what keeps people out is MirrorSelf's
+own check. That is a 256-bit token or a session started by an address in
+`allowed_emails`. It would also be the **pairing code, which has eight
+digits**: at ten tries a minute, somebody who keeps guessing has about one
+chance in twenty a year of a session that can add files (not read any), and
+meanwhile nobody else can pair. So turn pairing off. In this order:
+
+1. Set up [Google sign-in](google-sign-in.md), with `client_ip_header`, and
+   try it in the console.
+2. Set `pairing = false` under `[server]` and restart `mirrorself`.
+3. In `/etc/mirrorself-tunnel/config.yml`, add the rule for the apps' paths
+   that `tunnel-config.example.yml` shows, above the one for the whole host
+   name. Without it the tunnel refuses these requests, because they carry no
+   Access token. Keep `access.required` in the other rule.
+4. In Zero Trust, add a second self-hosted application for the same host name
+   with the paths `/v1/*`, `/auth/*` and `/console.css`, and a policy with the
+   action *Bypass* for everyone.
+5. Check, signed out and from another network: `/` leads to the Access
+   sign-in, `/v1/overview` answers 401, and this answers `pairing_off`:
+
+```bash
+curl -sS -X POST -d '{"code":"00000000"}' https://mirrorself.example.com/v1/pair
+```
+
+These steps follow Cloudflare's documentation and have not been tried on a
+live tunnel.
 
 ## Use it
 

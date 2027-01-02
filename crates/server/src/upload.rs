@@ -55,6 +55,8 @@ const DRAIN_TIME: Duration = Duration::from_secs(15);
 /// `[server]`; the rest are fixed defaults that tests may shorten.
 #[derive(Debug, Clone)]
 pub struct UploadSettings {
+    /// Whether phones can pair outside the LAN listener.
+    pub pairing: bool,
     /// Largest accepted file, in bytes.
     pub max_bytes: u64,
     /// Lifetime of a paired session.
@@ -81,6 +83,7 @@ impl Default for UploadSettings {
 impl UploadSettings {
     pub fn from_config(server: &ServerConfig) -> Self {
         Self {
+            pairing: server.pairing,
             max_bytes: server.upload_max_bytes,
             session_ttl: Duration::from_secs(server.upload_session_minutes.saturating_mul(60)),
             code_ttl: Duration::from_secs(10 * 60),
@@ -439,6 +442,9 @@ struct PairBody {
 }
 
 async fn pair(State(s): State<UploadState>, req: Request) -> Response {
+    if !(s.lan || s.uploads.settings().pairing) {
+        return fail(StatusCode::NOT_FOUND, "pairing_off", "pairing is turned off on this home; open its web console and sign in there");
+    }
     let peer = peer(&req);
     let client = with_peer("unpaired".into(), peer);
     let body = match read_body(req.into_body(), MAX_PAIR_BODY, SMALL_DRAIN).await {

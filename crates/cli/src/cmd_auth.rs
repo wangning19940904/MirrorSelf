@@ -70,10 +70,11 @@ pub fn run(app: &App, cmd: AuthCmd, out: Out<'_>) -> Result<()> {
         }
         AuthCmd::Sessions => {
             let sessions: Vec<Value> = store
-                .list(Utc::now())?
+                .on_file(Utc::now())?
                 .iter()
-                .map(|s| {
+                .map(|(s, standing)| {
                     json!({
+                        "standing": standing.as_str(),
                         "session_id": s.id, "email": s.email, "client": s.client, "device": s.device,
                         "created_at": stamp(s.created_at), "last_used_at": stamp(s.last_used_at),
                         "expires_at": stamp(store.expires_at(s)),
@@ -120,9 +121,14 @@ fn render_sessions(v: &Value) -> String {
     sessions
         .iter()
         .map(|s| {
+            let ends = match s["standing"].as_str() {
+                Some("expired") => "has ended".into(),
+                Some("not_allowed") => "NO LONGER ALLOWED: ends when `mirrorself serve` restarts, or with `auth revoke`".into(),
+                _ => format!("ends {} without use", text(s, "expires_at")),
+            };
             format!(
-                "{}  {:<8} {}  {}\n              last used {}, ends {} without use\n",
-                text(s, "session_id"), text(s, "client"), text(s, "email"), text(s, "device"), text(s, "last_used_at"), text(s, "expires_at"),
+                "{}  {:<8} {}  {}\n              last used {}, {ends}\n",
+                text(s, "session_id"), text(s, "client"), text(s, "email"), text(s, "device"), text(s, "last_used_at"),
             )
         })
         .collect()

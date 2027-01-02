@@ -25,6 +25,7 @@ use serde::{Deserialize, Serialize};
 use crate::config::Home;
 use crate::crypto::{random_bytes, sha256_hex};
 use crate::error::denied;
+use crate::text::is_invisible;
 use google::{GoogleConfig, Identity};
 
 /// Session tokens start with this, so that one is never taken for an API
@@ -78,6 +79,26 @@ pub struct Session {
     pub last_used_at: DateTime<Utc>,
 }
 
+/// What the settings say of a session.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Standing {
+    Active,
+    /// Not used for too long.
+    Expired,
+    /// Its address is not in `allowed_emails`, or sign-in is off.
+    NotAllowed,
+}
+
+impl Standing {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Self::Active => "active",
+            Self::Expired => "expired",
+            Self::NotAllowed => "not_allowed",
+        }
+    }
+}
+
 #[derive(Debug, Default, Serialize, Deserialize)]
 struct SessionFile {
     version: u32,
@@ -123,6 +144,7 @@ impl SessionStore {
         };
         let added = session.clone();
         self.change(now, move |file| {
+            file.sessions.retain(|s| self.is_live(s, now));
             let sub = file.accounts.entry(email).or_insert_with(|| who.sub.clone());
             if *sub != who.sub {
                 return Err(denied("this address belongs to another Google account than before"));
@@ -173,6 +195,30 @@ impl SessionStore {
         Ok(sessions)
     }
 
+    /// Every session on file, the last used first: also those that are over
+    /// or whose address is no longer allowed. A server that was started
+    /// before the settings changed may still accept them.
+    pub fn on_file(&self, now: DateTime<Utc>) -> Result<Vec<(Session, Standing)>> {
+        let mut sessions = self.read()?.sessions;
+        sessions.sort_by(|a, b| b.last_used_at.cmp(&a.last_used_at).then_with(|| a.id.cmp(&b.id)));
+        Ok(sessions
+            .into_iter()
+            .map(|s| {
+                let standing = self.standing(&s, now);
+                (s, standing)
+            })
+            .collect())
+    }
+
+    /// Removes the sessions that are over or whose address is not allowed any
+    /// more, so that allowing it again later does not bring them back.
+    pub fn forget_ended(&self, now: DateTime<Utc>) -> Result<()> {
+        if self.read()?.sessions.iter().any(|s| !self.is_live(s, now)) {
+            self.change(now, |_| Ok(()))?;
+        }
+        Ok(())
+    }
+
     /// Ends one session; whether there was one.
     pub fn end(&self, id: &str, now: DateTime<Utc>) -> Result<bool> {
         self.change(now, |file| {
@@ -194,7 +240,17 @@ impl SessionStore {
     /// An address taken off the list loses its sessions, not only the right
     /// to start new ones.
     fn is_live(&self, s: &Session, now: DateTime<Utc>) -> bool {
-        now < self.expires_at(s) && self.config.admits(&s.email)
+        self.standing(s, now) == Standing::Active
+    }
+
+    fn standing(&self, s: &Session, now: DateTime<Utc>) -> Standing {
+        if now >= self.expires_at(s) {
+            Standing::Expired
+        } else if !self.config.admits(&s.email) {
+            Standing::NotAllowed
+        } else {
+            Standing::Active
+        }
     }
 
     fn read(&self) -> Result<SessionFile> {
@@ -206,16 +262,17 @@ impl SessionStore {
         }
     }
 
-    /// Reads, changes and replaces the file while holding the lock. Nothing
-    /// is written when `f` fails.
+    /// Reads, changes and replaces the file while holding the lock. `f` sees
+    /// every session on file; those that are over are dropped after it.
+    /// Nothing is written when `f` fails.
     fn change<T>(&self, now: DateTime<Utc>, f: impl FnOnce(&mut SessionFile) -> Result<T>) -> Result<T> {
         let lock_path = self.dir.join(LOCK_NAME);
         let lock = private_file(&lock_path)?;
         lock.lock().with_context(|| format!("locking {}", lock_path.display()))?;
         let mut file = self.read()?;
         file.version = 1;
-        file.sessions.retain(|s| self.is_live(s, now));
         let out = f(&mut file)?;
+        file.sessions.retain(|s| self.is_live(s, now));
         let tmp = self.dir.join(format!("{FILE_NAME}.tmp"));
         let mut w = private_file(&tmp)?;
         w.set_len(0)?;
@@ -237,9 +294,9 @@ fn private_file(path: &Path) -> Result<fs::File> {
 }
 
 /// A device names itself. The name is shown in lists and on a page, so it is
-/// one short line.
+/// one short line of characters that can be seen.
 pub fn clean_device(name: &str) -> String {
-    let one_line: String = name.chars().map(|c| if c.is_control() { ' ' } else { c }).collect();
+    let one_line: String = name.chars().filter(|&c| !is_invisible(c)).map(|c| if c.is_control() { ' ' } else { c }).collect();
     let name: String = one_line.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(MAX_DEVICE_CHARS).collect();
     if name.is_empty() {
         "Unnamed device".into()
@@ -333,6 +390,58 @@ mod tests {
         assert!(one.list(t0()).unwrap().is_empty());
         let none = SessionStore::new(&Home::new(dir.path()), AuthConfig::default());
         assert!(none.check(&token, t0()).unwrap().is_none(), "sign-in turned off");
+    }
+
+    #[test]
+    fn an_address_that_is_allowed_again_starts_afresh() {
+        let dir = tempfile::tempdir().unwrap();
+        let s = store(dir.path(), &[OWNER]);
+        let (token, session) = s.create(&who(OWNER, "1"), "ios", "phone", t0()).unwrap();
+        s.forget_ended(t0()).unwrap();
+        assert!(s.check(&token, t0()).unwrap().is_some(), "nothing had ended");
+
+        // Taken off the list, the server restarted, and put back.
+        let without = store(dir.path(), &["partner@example.com"]);
+        assert_eq!(without.on_file(t0()).unwrap(), [(session.clone(), Standing::NotAllowed)]);
+        without.forget_ended(t0()).unwrap();
+        assert!(s.check(&token, t0()).unwrap().is_none());
+        assert!(s.on_file(t0()).unwrap().is_empty());
+
+        // The same when sign-in is turned off and on.
+        let (token, _) = s.create(&who(OWNER, "1"), "ios", "phone", t0()).unwrap();
+        SessionStore::new(&Home::new(dir.path()), AuthConfig::default()).forget_ended(t0()).unwrap();
+        assert!(s.check(&token, t0()).unwrap().is_none());
+    }
+
+    #[test]
+    fn a_session_can_be_ended_whatever_the_settings_say() {
+        let dir = tempfile::tempdir().unwrap();
+        let (server, cli) = (store(dir.path(), &[OWNER, "partner@example.com"]), store(dir.path(), &[OWNER]));
+        let (token, session) = server.create(&who("partner@example.com", "2"), "web", "", t0()).unwrap();
+        assert!(cli.list(t0()).unwrap().is_empty());
+        assert_eq!(cli.on_file(t0()).unwrap().len(), 1, "the server still accepts it");
+        assert!(server.check(&token, t0()).unwrap().is_some());
+        assert!(cli.end(&session.id, t0()).unwrap(), "and it can be ended");
+        assert!(server.check(&token, t0()).unwrap().is_none());
+
+        let (_, late) = server.create(&who(OWNER, "1"), "web", "", t0()).unwrap();
+        assert_eq!(cli.on_file(t0() + Duration::days(30)).unwrap(), [(late, Standing::Expired)]);
+        assert_eq!(cli.end_all(t0()).unwrap(), 1);
+    }
+
+    #[test]
+    fn a_device_has_a_name_that_can_be_seen() {
+        for (given, kept) in [
+            ("  My\nphone ", "My phone"),
+            ("Ning’s iPhone", "Ning’s iPhone"),
+            ("手机 📱", "手机 📱"),
+            ("\u{202e}enohp\u{200b}\u{feff}", "enohp"),
+            ("\u{200b}\u{2800}", "Unnamed device"),
+            ("", "Unnamed device"),
+        ] {
+            assert_eq!(clean_device(given), kept);
+        }
+        assert_eq!(clean_device(&"x".repeat(500)).len(), MAX_DEVICE_CHARS);
     }
 
     #[test]

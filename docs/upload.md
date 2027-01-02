@@ -90,6 +90,9 @@ How pairing works:
   the hub's memory only, so restarting `mirrorself serve` signs every phone
   out; the page notices and asks for a new code.
 - "Unpair this phone" ends the session on the hub.
+- `pairing = false` under `[server]` turns pairing off at the API's own
+  address, for a home that strangers can reach
+  ([public-access.md](public-access.md)). `lan_addr` still pairs.
 
 ## Security boundary
 

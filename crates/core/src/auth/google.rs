@@ -99,8 +99,9 @@ pub struct Identity {
     pub sub: String,
 }
 
-/// What the home keeps between sending a browser to Google and seeing it again.
-#[derive(Debug, Clone)]
+/// What must be known when a browser comes back from Google. The nonce and the
+/// verifier are secret: whoever holds an attempt keeps it sealed.
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Attempt {
     pub state: String,
     nonce: String,

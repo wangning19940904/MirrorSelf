@@ -173,22 +173,25 @@ pub(crate) async fn guard(State(front): State<Arc<Front>>, mut req: Request, nex
 /// whatever came before it, so nobody can lock the owner out.
 pub(crate) struct Refusals {
     recent: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
-    per_visitor: usize,
-    altogether: usize,
+    /// Whether too many from everybody together are refused as well.
+    altogether: bool,
 }
 
 const WINDOW: Duration = Duration::from_secs(60);
 const PER_VISITOR: usize = 10;
 const ALTOGETHER: usize = 100;
+/// Remembered when there is no limit for everybody together.
+const MAX_REMEMBERED: usize = 5000;
 
 impl Refusals {
     pub(crate) fn new() -> Self {
-        Self::with_limits(PER_VISITOR, ALTOGETHER)
+        Self { recent: Mutex::new(VecDeque::new()), altogether: true }
     }
 
-    /// Other limits per minute, for other things than refused tokens.
-    pub(crate) fn with_limits(per_visitor: usize, altogether: usize) -> Self {
-        Self { recent: Mutex::new(VecDeque::new()), per_visitor, altogether }
+    /// Limits each visitor and nobody else: for what the owner must still be
+    /// able to do while many others try it too.
+    pub(crate) fn per_visitor() -> Self {
+        Self { altogether: false, ..Self::new() }
     }
 
     /// Counts a refusal. `Err` is how many seconds to wait, when there were
@@ -204,12 +207,15 @@ impl Refusals {
             recent.pop_front();
         }
         let wait = |t: Instant| WINDOW.saturating_sub(now.duration_since(t)).as_secs().max(1);
-        if recent.len() >= self.altogether {
+        if self.altogether && recent.len() >= ALTOGETHER {
             return Err(wait(recent[0].0));
+        }
+        if recent.len() >= MAX_REMEMBERED {
+            recent.pop_front();
         }
         let mut same = recent.iter().filter(|(_, ip)| *ip == from);
         if let Some((oldest, _)) = same.next() {
-            if 1 + same.count() >= self.per_visitor {
+            if 1 + same.count() >= PER_VISITOR {
                 return Err(wait(*oldest));
             }
         }
@@ -297,5 +303,14 @@ mod tests {
             assert!(r.add_at(Some(IpAddr::from([10, 0, (i / 250) as u8, (i % 250) as u8])), t0).is_ok());
         }
         assert!(r.add_at(ip("192.0.2.1"), t0).is_err());
+
+        let r = Refusals::per_visitor();
+        for i in 0..MAX_REMEMBERED + 10 {
+            assert!(r.add_at(Some(IpAddr::from([10, 0, (i / 250) as u8, (i % 250) as u8])), t0).is_ok());
+        }
+        assert_eq!(r.recent.lock().unwrap().len(), MAX_REMEMBERED);
+        for n in 0..=PER_VISITOR {
+            assert_eq!(r.add_at(ip("192.0.2.1"), t0).is_ok(), n < PER_VISITOR, "{n}");
+        }
     }
 }
