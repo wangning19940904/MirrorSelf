@@ -310,14 +310,15 @@ Dates accept `YYYY-MM-DD`, `today`, or look-backs such as `90d`, `12w`, `6m`, `1
 
 A value is stored as a number and as the report prints it: `value` 4.2 comes
 with `value_as_printed` `"4.20"` in `/v1/labs`, `/v1/labs/compare`,
-`/v1/review`, the agent tools and `v_labs`. It is the value alone, without the
-flag or unit attached to it, and it keeps a decimal comma (`5,20`) or a
-thousands separator (`1,200`) the report prints. To show a lab value, use
-`value_as_printed`; when it is null, show `value` with a decimal point and no
-grouping, or else `value_text`. It is null once you correct the value in
-review (`extracted` still says what was read), and for reports filed by an
-older version until the next `mirrorself process`, which reads the stored OCR
-again and keeps your decisions.
+`/v1/review`, the agent tools and `v_labs`, and the command line prints it.
+It is the value alone, without the flag or unit attached to it, and it keeps
+a decimal comma (`5,20`) or a thousands separator (`1,200`) the report
+prints. To show a lab value, use `value_as_printed`; when it is null, show
+`value` with a decimal point and no grouping, or else `value_text`. It is
+null once you correct the value in review (`extracted` still says what was
+read), and for reports filed by an older version until the next
+`mirrorself process`, which reads the stored OCR again and keeps your
+decisions.
 
 What people have is rarely the printed report. Besides a tidy table the
 extractor reads:

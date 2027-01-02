@@ -350,10 +350,14 @@ pub fn raw_list(v: &Value) -> String {
     out
 }
 
+/// A lab value as its report printed it (`4.20`), with its unit. One without
+/// printed text, such as a corrected value, is a plain number: `148`, which
+/// JSON would write as `148.0`.
 fn value_text(v: &Value) -> String {
-    let mut out = match (&v["value"], &v["value_text"]) {
-        (Value::Number(n), _) => n.to_string(),
-        (_, Value::String(t)) => t.clone(),
+    let mut out = match (&v["value_as_printed"], v["value"].as_f64(), &v["value_text"]) {
+        (Value::String(printed), ..) => printed.clone(),
+        (_, Some(n), _) => n.to_string(),
+        (_, _, Value::String(t)) => t.clone(),
         _ => "?".into(),
     };
     if let Some(u) = v["unit"].as_str() {
@@ -565,6 +569,29 @@ mod tests {
         assert_eq!(plain("a\u{202e}b\u{200b}c\u{e0041}\u{3164}"), "a\\u{202e}b\\u{200b}c\\u{e0041}\\u{3164}");
         assert_eq!(plain("示例咖啡店 – café №1\u{3000}😀"), "示例咖啡店 – café №1\u{3000}😀");
     }
+    #[test]
+    fn lab_values_print_as_the_report_does() {
+        let shown = |v: Value| value_text(&v);
+        assert_eq!(shown(serde_json::json!({ "value": 4.2, "value_as_printed": "4.20", "unit": "mmol/L" })), "4.20 mmol/L");
+        assert_eq!(shown(serde_json::json!({ "value": 134.0, "value_as_printed": "134", "unit": "g/L" })), "134 g/L");
+        assert_eq!(shown(serde_json::json!({ "value": 5.2, "value_as_printed": "5,20", "unit": null })), "5,20");
+        // Corrected by a person: a plain number, without digits nobody printed.
+        assert_eq!(shown(serde_json::json!({ "value": 148.0, "value_as_printed": null, "unit": "g/L" })), "148 g/L");
+        assert_eq!(shown(serde_json::json!({ "value": 1480.5, "value_as_printed": null })), "1480.5");
+        assert_eq!(shown(serde_json::json!({ "value": 1e-7 })), "0.0000001");
+        assert_eq!(shown(serde_json::json!({ "value": null, "value_text": "阴性", "value_as_printed": null })), "阴性");
+        assert_eq!(shown(serde_json::json!({ "value": null, "value_text": null })), "?");
+        // Every list goes through it.
+        let row = serde_json::json!({ "id": "lab_1", "value": 4.2, "value_as_printed": "4.20", "unit": "mmol/L" });
+        let lists = [
+            labs(&serde_json::json!({ "count": 1, "results": [row] })),
+            lab_comparison(&serde_json::json!({ "count": 1, "analytes": [{ "points": [row] }] })),
+            review_list(&serde_json::json!({ "count": 1, "items": [row] })),
+            review_done(&serde_json::json!({ "decision": "confirmed", "items": [row] })),
+        ];
+        assert!(lists.iter().all(|text| text.contains(" 4.20 mmol/L")), "{lists:#?}");
+    }
+
     #[test]
     fn json_output_hides_nothing_and_keeps_its_value() {
         let v = serde_json::json!({ "a": "x\u{9b}2K\u{7f}\u{202e}\u{e0041}\n", "b": [1, "示例"] });
