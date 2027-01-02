@@ -42,6 +42,9 @@ pub struct DocScore {
     pub date_correct: bool,
     pub missing: Vec<String>,
     pub errors: Vec<String>,
+    /// Right values that skipped review with digits the report does not
+    /// print (`4.2` where it says `4.20`).
+    pub misprinted: Vec<String>,
     /// Rows sent to review, with the reasons.
     pub review: Vec<String>,
 }
@@ -160,6 +163,9 @@ pub fn score(spec: &ReportSpec, variant: &Variant, x: &LabExtraction, threshold:
         let ok = same_value(r, row) && same_unit(r, row, dict);
         if ok {
             s.correct += 1;
+        }
+        if ok && !*pending && r.value_as_printed.as_deref() != Some(row.printed_value()) {
+            s.misprinted.push(format!("p{page} {}: got {:?}, drawn {:?}", row.name, r.value_as_printed, row.printed_value()));
         }
         if (r.ref_low, r.ref_high) == (row.truth.ref_low, row.truth.ref_high) {
             s.range_correct += 1;

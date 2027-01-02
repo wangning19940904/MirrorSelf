@@ -133,7 +133,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "get_lab_results",
         title: "Lab results",
-        description: "Lab values from imported checkup reports and screenshots, newest first: value and unit, the report's own printed reference range and flag, vs_printed_range (above/below/within, from the printed range), the panel the row sits under as printed, confidence, verified (confirmed by the user), and the document and page each value was read from. Values still waiting for the user's review are left out and counted in pending_review.",
+        description: "Lab values from imported checkup reports and screenshots, newest first: value and unit, value_as_printed (the value exactly as the report prints it, such as 4.20 for 4.2; null for a value the user corrected, whose value is then the one to show), the report's own printed reference range and flag, vs_printed_range (above/below/within, from the printed range), the panel the row sits under as printed, confidence, verified (confirmed by the user), and the document and page each value was read from. Values still waiting for the user's review are left out and counted in pending_review.",
         scope: "health:labs",
         input_schema: || json!({
             "type": "object",
@@ -148,7 +148,7 @@ pub const TOOLS: &[Tool] = &[
     Tool {
         name: "compare_lab_results",
         title: "Checkup comparison",
-        description: "Each lab analyte across checkup reports and years: one point per report with its value, unit, that report's own printed range and flag, and the source page; plus the change in the analyte's canonical unit. Ranges differ between labs and years, so compare each value with its own range.",
+        description: "Each lab analyte across checkup reports and years: one point per report with its value (and value_as_printed), unit, that report's own printed range and flag, and the source page; plus the change in the analyte's canonical unit. Ranges differ between labs and years, so compare each value with its own range.",
         scope: "health:labs",
         input_schema: || json!({
             "type": "object",

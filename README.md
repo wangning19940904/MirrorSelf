@@ -265,7 +265,7 @@ block is 12500–12599) and exits if the port is taken. Send the token from
 | `GET /v1/metrics` | Metric codes |
 | `GET /v1/metrics/{code}/series?from&to&bucket&stat` | Series with baseline and z |
 | `GET /v1/metrics/{code}/compare?a_from&a_to&b_from&b_to` | Two periods compared |
-| `GET /v1/labs?code&from&to` | Lab results with printed ranges, flags and source pages |
+| `GET /v1/labs?code&from&to` | Lab results with values, ranges and flags as printed, and source pages |
 | `GET /v1/labs/compare?code` | Checkup comparison: an analyte across reports |
 | `GET /v1/documents` · `GET /v1/documents/{id}?include_text` | Documents; text is returned as untrusted data |
 | `GET /v1/review?all&document` | Extracted values waiting for review |
@@ -308,6 +308,17 @@ Dates accept `YYYY-MM-DD`, `today`, or look-backs such as `90d`, `12w`, `6m`, `1
    plus your [schema packs](#schema-packs)). Queued values stay out of
    `v_labs` and agent results until you confirm, edit or reject them.
 
+A value is stored as a number and as the report prints it: `value` 4.2 comes
+with `value_as_printed` `"4.20"` in `/v1/labs`, `/v1/labs/compare`,
+`/v1/review`, the agent tools and `v_labs`. It is the value alone, without the
+flag or unit attached to it, and it keeps a decimal comma (`5,20`) or a
+thousands separator (`1,200`) the report prints. To show a lab value, use
+`value_as_printed`; when it is null, show `value` with a decimal point and no
+grouping, or else `value_text`. It is null once you correct the value in
+review (`extracted` still says what was read), and for reports filed by an
+older version until the next `mirrorself process`, which reads the stored OCR
+again and keeps your decisions.
+
 What people have is rarely the printed report. Besides a tidy table the
 extractor reads:
 
@@ -345,8 +356,9 @@ extractor reads:
 
 `documents.doc_type` says which it was (`checkup_report` or `imaging_study`),
 `v_documents.details` holds the rest (kind, capture, panels, rows without a
-value, the imaging study, the schema packs it was read with), and
-`v_labs.panel` is the title each row sits under. All of these are text as printed, so untrusted.
+value, the imaging study, the schema packs it was read with),
+`v_labs.panel` is the title each row sits under and `v_labs.value_as_printed`
+the value's own text. All of these are text as printed, so untrusted.
 
 **Uploads.** `import report` declares a file a report: it is read, and a
 problem reading it is an error. The upload page and `import auto` cannot

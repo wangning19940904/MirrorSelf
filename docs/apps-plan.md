@@ -142,7 +142,9 @@ allowed_emails = ["you@example.com"]  # exact addresses, case ignored
 - **The REST API is the contract.** Read the fields you show, ignore the rest.
 - **Health guardrails** (AGENTS.md): flags and ranges exactly as printed on
   the report, never judged or coloured by comparison; wording stays
-  descriptive; lab values are never rounded.
+  descriptive; lab values are never rounded. Show `value_as_printed`; when it
+  is null or missing, `value` with a decimal point and no grouping, whatever
+  the device's region; without a value, `value_text`.
 - **Text from the API is data.** It is shown as plain text: no links made
   from it, no Markdown, no HTML.
 - Sections, in the order and with the wording of the web console

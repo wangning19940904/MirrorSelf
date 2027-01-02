@@ -156,8 +156,18 @@ function fmtValue(v, unit) {
   return u ? `${fmtNumber(v)} ${u}` : fmtNumber(v);
 }
 
-/** A lab value as read: never rounded, since 1.015 and 1.02 are different results. */
-const labValue = (r) => (r.value !== null && r.value !== undefined ? `${fmtNumber(r.value, 10)} ${unitLabel(r.unit)}`.trim() : r.value_text || '–');
+/** A number with a decimal point and no grouping, never rounded, whatever the browser's language. */
+function plainNumber(v) {
+  const text = String(v);
+  return text.includes('e') ? Number(v).toLocaleString('en-US', { useGrouping: false, maximumFractionDigits: 20 }) : text;
+}
+
+/**
+ * A lab value as its report printed it (4.20, not 4.2). One without printed text, such as a value
+ * a person corrected, is a plain number: the range beside it is printed text, and 1.480 next to
+ * 130-175 would be another result.
+ */
+const labValue = (r) => (r.value !== null && r.value !== undefined ? `${r.value_as_printed || plainNumber(r.value)} ${unitLabel(r.unit)}`.trim() : r.value_text || '–');
 
 function fmtMoney(amount, currency) {
   const n = Number(amount);
@@ -744,7 +754,8 @@ views.review = async () => {
   };
   const row = (it) => {
     const editBox = h('div', { class: 'edit', hidden: true });
-    const value = h('input', { type: 'number', step: 'any', value: it.value !== null && it.value !== undefined ? it.value : '', 'aria-label': 'Value' });
+    // Not a number input: browsers show those in their own language (4,26).
+    const value = h('input', { type: 'text', inputmode: 'decimal', value: it.value !== null && it.value !== undefined ? plainNumber(it.value) : '', 'aria-label': 'Value' });
     const unit = h('input', { type: 'text', value: it.unit || '', 'aria-label': 'Unit' });
     const el = h('div', { class: 'rv' },
       h('div', null,
@@ -764,7 +775,12 @@ views.review = async () => {
       h('button', {
         type: 'button', text: 'Save', onclick: () => {
           const body = { action: 'edit' };
-          if (value.value !== '') body.value = Number(value.value);
+          const typed = value.value.trim();
+          if (typed && !/^-?(\d+\.?\d*|\.\d+)$/.test(typed)) {
+            alert(`“${typed}” is not a plain number. Use a point for decimals and nothing between thousands, like 1480 or 4.26.`);
+            return;
+          }
+          if (typed) body.value = Number(typed);
           if (unit.value.trim()) body.unit = unit.value.trim();
           decide(it, body, el);
         },

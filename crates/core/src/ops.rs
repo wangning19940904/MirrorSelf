@@ -203,14 +203,15 @@ pub fn apply(conn: &Connection, dict: &Dictionary, op_id: &str, op: &Op) -> Resu
 }
 
 fn apply_edit(conn: &Connection, dict: &Dictionary, id: &str, e: &Edit) -> Result<()> {
-    type Row = (String, String, Option<f64>, Option<String>, Option<String>, Option<f64>, Option<f64>, Option<String>, String);
+    type Row = (String, String, Option<f64>, Option<String>, Option<String>, Option<f64>, Option<f64>, Option<String>, String, Option<String>);
     let row: Row = conn.query_row(
-        "SELECT code_system, code, value_num, value_text, unit, ref_low, ref_high, flag, local_date
+        "SELECT code_system, code, value_num, value_text, unit, ref_low, ref_high, flag, local_date,
+                json_extract(extracted, '$.value_as_printed')
          FROM observations WHERE id = ?1",
         [id],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?)),
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?, r.get(5)?, r.get(6)?, r.get(7)?, r.get(8)?, r.get(9)?)),
     )?;
-    let (mut system, mut code, mut value, mut text, mut unit, mut low, mut high, mut flag, mut date) = row;
+    let (mut system, mut code, mut value, mut text, mut unit, mut low, mut high, mut flag, mut date, read_as) = row;
     if let Some(l) = &e.loinc {
         code = dict.by_code(l).map_or_else(|| l.clone(), |a| a.code.clone());
         system = labs::code_system(&code).into();
@@ -236,13 +237,17 @@ fn apply_edit(conn: &Connection, dict: &Dictionary, id: &str, e: &Edit) -> Resul
     if let Some(d) = &e.date {
         date = d.clone();
     }
+    // What was read stays the printed text only of the value it reads as: a
+    // corrected value has none, and one whose unit alone was fixed keeps it.
+    let as_printed = read_as.filter(|p| labs::is_printed_as(p, value, text.as_deref()));
     let analyte = dict.by_code(&code);
     let factor = analyte.zip(unit.as_deref()).and_then(|(a, u)| a.factor(u));
     let canonical = value.zip(factor).map(|(v, f)| v * f);
     conn.execute(
         "UPDATE observations SET code_system = ?2, code = ?3, value_num = ?4, value_text = ?5, unit = ?6,
            ref_low = ?7, ref_high = ?8, flag = ?9, local_date = ?10, start_ts = ?10 || 'T00:00:00Z',
-           end_ts = ?10 || 'T00:00:00Z', value_canonical = ?11, unit_canonical = ?12, status = 'confirmed'
+           end_ts = ?10 || 'T00:00:00Z', value_canonical = ?11, unit_canonical = ?12, value_as_printed = ?13,
+           status = 'confirmed'
          WHERE id = ?1",
         params![
             id,
@@ -256,7 +261,8 @@ fn apply_edit(conn: &Connection, dict: &Dictionary, id: &str, e: &Edit) -> Resul
             flag,
             date,
             canonical,
-            factor.and(analyte.map(|a| a.unit.as_str()))
+            factor.and(analyte.map(|a| a.unit.as_str())),
+            as_printed
         ],
     )?;
     Ok(())

@@ -48,6 +48,8 @@ pub struct Validated<'d> {
     pub code: String,
     /// UCUM when recognized, otherwise as printed.
     pub unit: Option<String>,
+    /// The value's printed text, if it reads as the value it came with.
+    pub value_as_printed: Option<String>,
     pub value_canonical: Option<f64>,
     pub unit_canonical: Option<&'d str>,
     pub reasons: Vec<Reason>,
@@ -152,7 +154,8 @@ pub fn validate<'d>(r: &LabResult, ctx: &Context<'d>) -> Validated<'d> {
     if !ctx.has_date {
         reasons.push(Reason::ReportDateMissing);
     }
-    Validated { analyte, code_system, code, unit, value_canonical, unit_canonical, reasons }
+    let value_as_printed = r.value_as_printed.clone().filter(|p| labs::is_printed_as(p, r.value, r.value_text.as_deref()));
+    Validated { analyte, code_system, code, unit, value_as_printed, value_canonical, unit_canonical, reasons }
 }
 
 #[cfg(test)]
@@ -165,6 +168,7 @@ mod tests {
             loinc: None,
             value: Some(value),
             value_text: None,
+            value_as_printed: None,
             unit: Some(unit.into()),
             ref_low: range.0,
             ref_high: range.1,

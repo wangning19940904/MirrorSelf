@@ -323,7 +323,8 @@ mod tests {
         // stored as the pack writes it and read in the usual print variants.
         assert_eq!(a.factor("ng/mL"), Some(2.5));
         assert_eq!(d.normalize_unit("ZU / L"), Some("zu/L"));
-        assert_eq!(d.split_number_unit("41.5zu/L"), Some((41.5, "zu/L".into())));
+        let (number, unit) = d.split_number_unit("41.50zu/L").unwrap();
+        assert_eq!((number.value, number.text.as_str(), unit.as_str()), (41.5, "41.50", "zu/L"));
         assert_eq!(a.factor("zu/L"), Some(0.1));
         // The built-in dictionary is untouched.
         assert_eq!(Dictionary::builtin().normalize_unit("zu/L"), None);

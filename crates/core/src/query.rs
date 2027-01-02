@@ -1164,6 +1164,7 @@ impl<'c> QueryService<'c> {
         doc.push_str(&crate::collections::schema_doc(&self.dict));
         doc.push_str(
             "\n## Lab analytes (LOINC)\n\nLab values in `v_labs` use these codes; `unit` is as printed, \
+             `value_as_printed` is the value's own text (`4.20` where `value_num` is 4.2), \
              `value_canonical` is in the unit below.\n\n| code | display | 中文 | canonical unit |\n|---|---|---|---|\n",
         );
         // A table cell holds one line without a column separator, whoever wrote the name.
