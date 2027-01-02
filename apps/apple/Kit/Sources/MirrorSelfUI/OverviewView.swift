@@ -50,10 +50,11 @@ struct OverviewView: View {
     }
 
     private func latestMeta(_ m: JSON) -> String {
-        var parts = [Fmt.date(m["date"].string)]
+        var parts: [String] = []
         if let b = m["baseline_28d"].double { parts.append("28-day baseline \(Fmt.value(b, m["unit"].string))") }
         if let z = m["z"].double { parts.append(Fmt.z(z)) }
-        return parts.joined(separator: narrow ? "\n" : " · ")
+        return ([Fmt.date(m["date"].string)] + (narrow ? parts : [parts.joined(separator: " · ")]))
+            .filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
     @ViewBuilder private func notableDays(_ items: [JSON]) -> some View {

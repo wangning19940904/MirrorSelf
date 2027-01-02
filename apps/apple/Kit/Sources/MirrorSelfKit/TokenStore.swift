@@ -34,32 +34,32 @@ public struct KeychainTokenStore: TokenStore {
     }
 
     public func token(for home: HomeAddress) throws -> String? {
-        try anyKeychain { base in
-            var q = base.merging(item(home)) { a, _ in a }
+        for keychain in Self.keychains {
+            var q = keychain.merging(item(home)) { a, _ in a }
             q[kSecReturnData] = true
             q[kSecMatchLimit] = kSecMatchLimitOne
             var out: CFTypeRef?
             let status = SecItemCopyMatching(q as CFDictionary, &out)
-            if status == errSecItemNotFound { return nil }
+            if Self.nothingThere(status) { continue }
             guard status == errSecSuccess else { throw Failure(status: status) }
             return (out as? Data).flatMap { String(data: $0, encoding: .utf8) }
         }
+        return nil
     }
 
     public func save(_ token: String, for home: HomeAddress) throws {
-        try anyKeychain { base in
-            let q = base.merging(item(home)) { a, _ in a }
-            // Replaced, not updated: an item left by another build of the app
-            // would keep that build as the only one allowed to read it.
-            let gone = SecItemDelete(q as CFDictionary)
-            guard gone == errSecSuccess || gone == errSecItemNotFound else { throw Failure(status: gone) }
-            var new = q
+        // Replaced, not updated: an item left by another build of the app
+        // would keep that build as the only one allowed to read it.
+        try forget(home)
+        var status = errSecMissingEntitlement
+        for keychain in Self.keychains where status == errSecMissingEntitlement {
+            var new = keychain.merging(item(home)) { a, _ in a }
             new[kSecValueData] = Data(token.utf8)
             new[kSecAttrAccessible] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
             new[kSecAttrLabel] = "MirrorSelf (\(home))"
-            let status = SecItemAdd(new as CFDictionary, nil)
-            guard status == errSecSuccess else { throw Failure(status: status) }
+            status = SecItemAdd(new as CFDictionary, nil)
         }
+        guard status == errSecSuccess else { throw Failure(status: status) }
     }
 
     public func forget(_ home: HomeAddress) throws { try delete(item(home)) }
@@ -67,29 +67,69 @@ public struct KeychainTokenStore: TokenStore {
     public func forgetAll() throws { try delete([kSecClass: kSecClassGenericPassword, kSecAttrService: service]) }
 
     private func delete(_ query: [CFString: Any]) throws {
-        try anyKeychain { base in
-            var q = base.merging(query) { a, _ in a }
+        for keychain in Self.keychains {
+            var q = keychain.merging(query) { a, _ in a }
             #if os(macOS)
             q[kSecMatchLimit] = kSecMatchLimitAll
             #endif
-            let status = SecItemDelete(q as CFDictionary)
-            guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure(status: status) }
+            var status = SecItemDelete(q as CFDictionary)
+            #if os(macOS)
+            if status == errSecInvalidOwnerEdit { status = removeByReference(q) }
+            #endif
+            guard status == errSecSuccess || Self.nothingThere(status) else { throw Failure(status: status) }
         }
     }
+
+    #if os(macOS)
+    /// `SecItemDelete` refuses an item that an earlier ad hoc signed build of
+    /// this app left in the login keychain, so that after a rebuild one could
+    /// neither sign in again nor sign out. Deleting it by reference works.
+    private func removeByReference(_ query: [CFString: Any]) -> OSStatus {
+        var q = query
+        q[kSecReturnRef] = true
+        q[kSecMatchLimit] = kSecMatchLimitAll
+        var out: CFTypeRef?
+        let found = SecItemCopyMatching(q as CFDictionary, &out)
+        guard found == errSecSuccess else { return found }
+        let login: any LoginKeychain = SystemLoginKeychain()
+        for item in out as? [SecKeychainItem] ?? [] {
+            let status = login.delete(item)
+            guard status == errSecSuccess || status == errSecItemNotFound else { return status }
+        }
+        return errSecSuccess
+    }
+    #endif
 
     private func item(_ home: HomeAddress) -> [CFString: Any] {
         [kSecClass: kSecClassGenericPassword, kSecAttrService: service, kSecAttrAccount: home.origin, kSecAttrSynchronizable: false]
     }
 
-    private func anyKeychain<T>(_ f: ([CFString: Any]) throws -> T) throws -> T {
+    /// The keychains to look in, the preferred one first. Without the
+    /// entitlement the data protection keychain refuses to add an item, but
+    /// says of every other request only that there is no such item, so that
+    /// reading and deleting always go through both.
+    private static var keychains: [[CFString: Any]] {
         #if os(macOS)
-        do {
-            return try f([kSecUseDataProtectionKeychain: true])
-        } catch let e as Failure where e.status == errSecMissingEntitlement {
-            return try f([:])
-        }
+        [[kSecUseDataProtectionKeychain: true], [:]]
         #else
-        return try f([:])
+        [[:]]
         #endif
     }
+
+    private static func nothingThere(_ status: OSStatus) -> Bool {
+        status == errSecItemNotFound || status == errSecMissingEntitlement
+    }
 }
+
+#if os(macOS)
+/// The login keychain is deprecated as a whole and has no newer call for this;
+/// through a protocol, its use here is no warning in every build.
+private protocol LoginKeychain {
+    func delete(_ item: SecKeychainItem) -> OSStatus
+}
+
+private struct SystemLoginKeychain: LoginKeychain {
+    @available(macOS, deprecated: 10.10)
+    func delete(_ item: SecKeychainItem) -> OSStatus { SecKeychainItemDelete(item) }
+}
+#endif

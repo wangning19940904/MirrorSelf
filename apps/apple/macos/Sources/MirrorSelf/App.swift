@@ -41,6 +41,12 @@ struct MirrorSelfApp: App {
 final class AppDelegate: NSObject, NSApplicationDelegate {
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.regular)
+        // For looking at the app in the other appearance during development.
+        switch ProcessInfo.processInfo.environment["MIRRORSELF_APPEARANCE"] {
+        case "dark": NSApp.appearance = NSAppearance(named: .darkAqua)
+        case "light": NSApp.appearance = NSAppearance(named: .aqua)
+        default: break
+        }
         NSApp.activate(ignoringOtherApps: true)
     }
 

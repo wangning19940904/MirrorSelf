@@ -15,6 +15,7 @@ struct SearchView: View {
     var body: some View {
         #if os(macOS)
         results
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
             .safeAreaInset(edge: .top, spacing: 0) {
                 VStack(spacing: 0) {
                     HStack {
