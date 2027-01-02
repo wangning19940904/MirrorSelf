@@ -67,6 +67,7 @@ pub static SOURCE: Source = Source {
         expects: "a checkup report or lab sheet: a PDF or a photo (JPEG, PNG, HEIC or TIFF)",
         detect,
         auto_detect: false,
+        unpack: None,
     }],
     raw: &[
         RawProcessor { processor: OCR, kinds: KINDS, load: load_ocr, clear: clear_ocr },

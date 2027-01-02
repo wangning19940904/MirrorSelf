@@ -1,0 +1,1 @@
+Not collected: a tool result kept beside the transcript.

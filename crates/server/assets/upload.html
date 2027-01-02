@@ -144,6 +144,7 @@
     apple_health_export: "Apple Health export",
     alipay_bill_csv: "Alipay bill",
     feishu_calendar_events: "Feishu calendar",
+    agent_bundle: "agent conversations and memory",
     file_pdf: "PDF document",
     file_image: "Photo or image",
     file_text: "Text file",
@@ -295,6 +296,11 @@
     var kind = KINDS[body.kind] || body.kind || "file";
     var text = body.created ? "Stored as " + kind + "." : "Already on the hub (" + kind + ").";
     text += recognised(body.recognition);
+    if (body.unpacked && body.unpacked.length) {
+      text += " " + body.unpacked.map(function (a) {
+        return a.agent + ": " + (a.new_files + a.grown_files) + " of " + a.files + " files new or changed";
+      }).join("; ") + ".";
+    }
     if (body.errors && body.errors.length) {
       var first = body.errors[0];
       return { text: text + " Processing reported a problem: " + (first.error || first.status), tone: "warn" };
@@ -323,7 +329,7 @@
         $("pair").scrollIntoView({ behavior: "smooth", block: "start" });
         return;
       } else {
-        var final = { too_large: 1, empty: 1, bad_name: 1 };
+        var final = { too_large: 1, empty: 1, bad_name: 1, refused: 1 };
         item.retryable = !(r.body && final[r.body.code]);
         setState(item, "failed", (r.body && r.body.error) || ("Upload failed (HTTP " + r.status + ")."), "bad");
       }

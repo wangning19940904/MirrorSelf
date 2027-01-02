@@ -33,6 +33,11 @@ System Architecture v1*, plus the multi-source demo described in
 - **Scheduled sync.** Saved recipes pull from MCP servers and command-line
   tools on a schedule, read-only tools only, and store every response in the
   vault; a GitHub recipe is included ([docs/sync.md](docs/sync.md)).
+- **Agent conversations and memory.** Transcripts and memory from Claude
+  Code, Codex or a folder you make yourself, kept apart per agent: share,
+  split, export or delete one without touching the others. Nothing is shared
+  with other agents until you say so
+  ([docs/agent-traces.md](docs/agent-traces.md)).
 - **Phone upload.** A page for sending files from a phone on the same
   network, paired with a one-time code ([docs/upload.md](docs/upload.md)).
 - **Derived data.** Daily aggregates, 28-day personal baselines and z-scores,
@@ -53,7 +58,7 @@ System Architecture v1*, plus the multi-source demo described in
   analytes it does not know (names as printed, a LOINC or local code, units
   and conversion factors) without a rebuild; see [Schema packs](#schema-packs).
 - **One query layer, three surfaces.** The CLI (`--json` on every read), REST
-  (`/v1`, bearer token, loopback only) and MCP over stdio (12 read-only tools,
+  (`/v1`, bearer token, loopback only) and MCP over stdio (14 read-only tools,
   the `mirrorself://schema` resource and 2 prompts). Every agent and API call
   is written to the audit log.
 
@@ -101,6 +106,17 @@ Other files go in the same way. Name the source, or let it be detected:
 
 ```bash
 ./target/release/mirrorself import auto ~/Downloads/checkup.pdf
+```
+
+Your agents on this computer (`claude-code` or `codex`), or a folder or zip
+with an `agent.toml`:
+
+```bash
+./target/release/mirrorself import agent --app claude-code
+```
+
+```bash
+./target/release/mirrorself agents list
 ```
 
 Meeting time next to sleep, one row per day, through the same SQL surface
@@ -160,11 +176,13 @@ block is 12500–12599) and exits if the port is taken. Send the token from
 | `GET /v1/search?q&from&to&kinds` | Search (substring match for Chinese, Japanese and Korean) |
 | `GET /v1/transactions?from&to&direction&counterparty&counted_only` | Transactions with exact totals |
 | `GET /v1/items?from&to&types&status&located_only&include_text` | Files and generic records with metadata |
+| `GET /v1/agents/sessions/{id}?parts&limit&offset` | One shared conversation with an agent, as untrusted data |
+| `GET /v1/agents/{id}/memory?project&history` | A shared agent's memory, as untrusted data |
 | `POST /v1/upload?name=…` | Store one file (raw request body); see docs/upload.md |
 | `GET /upload` | The phone upload page |
 | `POST /v1/query/sql` | Read-only SQL over `v_*` views |
 | `GET /v1/audit` | Access log |
-| `GET /v1/raw/{id}` | The original file |
+| `GET /v1/raw/{id}` | The original file (not agents' transcripts or memory) |
 
 Dates accept `YYYY-MM-DD`, `today`, or look-backs such as `90d`, `12w`, `6m`, `1y`.
 
@@ -390,12 +408,14 @@ handle ordinary files, not every variant.
 
 ```text
 crates/core     schema, vault, storage, source registry, importers, pipeline,
-                scheduled sync, model enrichment, OCR model providers, QueryService
+                scheduled sync, model enrichment, OCR model providers, agents'
+                conversations and memory, QueryService
 crates/server   REST API (axum), upload page and MCP server (stdio)
 crates/cli      the mirrorself binary
 fixtures/       synthetic fixtures used by the tests, one folder per source
                 (checkup reports: fixtures/reports)
-examples/       a schema pack to start from (examples/schema)
+examples/       a schema pack (examples/schema) and two agent bundles
+                (examples/agent-bundles) to start from
 docs/           the demo plan and one guide per source and feature
 tools/          fixture generators (synthetic reports: render.swift, regenerate.sh)
 ```

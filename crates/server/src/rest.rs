@@ -14,8 +14,9 @@ use axum::middleware::{self, Next};
 use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use mirrorself_core::agents;
 use mirrorself_core::audit;
-use mirrorself_core::error::{conflict, invalid, user_error, UserError};
+use mirrorself_core::error::{conflict, denied, invalid, user_error, UserError};
 use mirrorself_core::ops::Edit;
 use mirrorself_core::query::ReviewQuery;
 use mirrorself_core::{App, Decision};
@@ -90,6 +91,8 @@ impl Hub {
             .route("/v1/search", get(search))
             .route("/v1/transactions", get(transactions))
             .route("/v1/items", get(items))
+            .route("/v1/agents/{id}/memory", get(agent_memory))
+            .route("/v1/agents/sessions/{id}", get(agent_session))
             .route("/v1/query/sql", post(sql))
             .route("/v1/audit", get(audit))
             .route("/v1/raw/{id}", get(raw))
@@ -282,6 +285,19 @@ fn split(v: Option<String>) -> Value {
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect::<Vec<_>>())
+}
+
+#[derive(Deserialize)]
+struct AgentSessionParams {
+    parts: Option<String>,
+    limit: Option<u32>,
+    offset: Option<u32>,
+}
+
+#[derive(Deserialize)]
+struct AgentMemoryParams {
+    project: Option<String>,
+    history: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -497,6 +513,15 @@ async fn entity_links(State(s): State<AppState>, Path(id): Path<String>) -> Resp
     tool(&s, "get_entity", json!({ "name": id })).await
 }
 
+async fn agent_session(State(s): State<AppState>, Path(id): Path<String>, Query(p): Query<AgentSessionParams>) -> Response {
+    let args = json!({ "id": id, "parts": p.parts, "limit": p.limit, "offset": p.offset });
+    tool(&s, "get_agent_session", args).await
+}
+
+async fn agent_memory(State(s): State<AppState>, Path(id): Path<String>, Query(p): Query<AgentMemoryParams>) -> Response {
+    tool(&s, "get_agent_memory", json!({ "agent": id, "project": p.project, "history": p.history })).await
+}
+
 async fn sql(State(s): State<AppState>, Json(body): Json<SqlBody>) -> Response {
     tool(&s, "run_sql", json!({ "sql": body.sql })).await
 }
@@ -530,10 +555,17 @@ async fn audit(State(s): State<AppState>, Query(p): Query<AuditParams>) -> Respo
     }
 }
 
-/// The original file, decrypted from the vault.
+/// The original file, decrypted from the vault. Not for agents' files: an
+/// original still holds the credentials and the unshared parts that the
+/// index leaves out.
 async fn raw(State(s): State<AppState>, Path(id): Path<String>) -> Response {
     let result = blocking(&s, move |app| {
-        let result = app.raw_original(&id);
+        let result = app.raw_original(&id).and_then(|(meta, bytes)| {
+            if meta.source == agents::SOURCE_NAME || meta.kind == agents::KIND_DECISION {
+                return Err(denied("original agent transcripts and memory are available only on this computer (`mirrorself raw get`)"));
+            }
+            Ok((meta, bytes))
+        });
         let request = json!({ "id": id });
         let entry = audit::Entry { actor: ACTOR, client_id: CLIENT, action: "get_raw", scope: "health:raw", request: &request };
         let outcome = result.as_ref().map(|_| json!({})).map_err(|e| anyhow::anyhow!("{e:#}"));

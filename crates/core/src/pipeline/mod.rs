@@ -200,7 +200,7 @@ pub(crate) fn insert_raw(conn: &Connection, vault: &Vault, id: &str, meta: &RawM
 /// Re-registers vault objects the index doesn't know, e.g. after `index.db`
 /// was deleted or the vault was synced from another host. Lab review ops
 /// (`user_op`) go back into the op log; everything else is a raw object.
-fn register_vault_objects(conn: &Connection, vault: &Vault) -> Result<usize> {
+pub(crate) fn register_vault_objects(conn: &Connection, vault: &Vault) -> Result<usize> {
     let known: HashSet<String> = conn
         .prepare("SELECT id FROM raw_objects UNION ALL SELECT id FROM ops_log")?
         .query_map([], |r| r.get(0))?

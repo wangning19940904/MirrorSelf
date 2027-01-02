@@ -149,7 +149,12 @@ const SEARCH_JOINS: &str = "FROM search_fts
      LEFT JOIN events e ON search_fts.kind = 'event' AND e.id = search_fts.ref_id
      LEFT JOIN items i ON search_fts.kind = 'item' AND i.id = search_fts.ref_id
      LEFT JOIN transactions t ON search_fts.kind = 'transaction' AND t.id = search_fts.ref_id
-     LEFT JOIN documents d ON search_fts.kind = 'document' AND d.id = search_fts.ref_id";
+     LEFT JOIN documents d ON search_fts.kind = 'document' AND d.id = search_fts.ref_id
+     LEFT JOIN agent_messages am ON search_fts.kind = 'agent_message' AND am.id = search_fts.ref_id
+     LEFT JOIN agent_memory ay ON search_fts.kind = 'agent_memory' AND ay.id = search_fts.ref_id";
+/// What a hit cites, and for an agent's words where to read on.
+const SEARCH_ORIGIN: &str = "coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id, am.raw_id, ay.raw_id),
+     coalesce(am.agent_id, ay.agent_id), am.session_id, am.author";
 const SEARCH_FILTERS: &str = "(?2 IS NULL OR search_fts.kind IN (SELECT value FROM json_each(?2)))
      AND (search_fts.local_date IS NULL OR search_fts.local_date BETWEEN ?3 AND ?4)";
 const SEARCH_TEXT: &str = "lower(coalesce(search_fts.title, '') || ' ' || coalesce(search_fts.body, ''))";
@@ -394,6 +399,7 @@ impl<'c> QueryService<'c> {
             "transactions": transactions,
             "items": items,
             "latest": latest,
+            "agents": crate::agents::query::overview(self.conn)?,
             "documents": {
                 "count": documents, "first_report": first_report, "last_report": last_report,
                 "lab_results": lab_results, "pending_review": pending_review,
@@ -402,7 +408,8 @@ impl<'c> QueryService<'c> {
                 "Values are informational, not medical advice. Baselines are the mean of the previous 28 days with data (at least 7).",
                 "coverage lists every daily metric, including ms:spend (from bills) and ms:meeting_minutes / ms:meeting_count (from the calendar); sources lists measuring devices and apps only.",
                 "Meetings, commits and pull requests are events; transactions and dated items also appear on the timeline.",
-                "Lab results come from imported checkup reports (get_lab_results, compare_lab_results); flags and ranges are as printed on each report."
+                "Lab results come from imported checkup reports (get_lab_results, compare_lab_results); flags and ranges are as printed on each report.",
+                "agents lists the user's other agents whose conversations or memory they chose to share (get_agent_session, get_agent_memory)."
             ],
         }))
     }
@@ -678,8 +685,9 @@ impl<'c> QueryService<'c> {
         Ok(out)
     }
 
-    /// Full-text search over events, entities, items, transactions and
-    /// metric names. Words match by prefix through the index. A query with
+    /// Full-text search over events, entities, items, transactions, metric
+    /// names and what the user shares of their agents.
+    /// Words match by prefix through the index. A query with
     /// Chinese, Japanese or Korean characters matches as substrings instead,
     /// because the index stores a run of such characters as one token.
     pub fn search(&self, q: &SearchQuery) -> Result<Value> {
@@ -701,7 +709,7 @@ impl<'c> QueryService<'c> {
                     "SELECT {SEARCH_COLUMNS},
                             substr(coalesce(search_fts.title, '') || ' ' || coalesce(search_fts.body, ''),
                                    max(1, instr({SEARCH_TEXT}, json_extract(?1, '$[0]')) - 12), 60),
-                            0.0, coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id)
+                            0.0, {SEARCH_ORIGIN}
                      {SEARCH_JOINS}
                      WHERE NOT EXISTS (SELECT 1 FROM json_each(?1) AS term WHERE instr({SEARCH_TEXT}, term.value) = 0)
                        AND {SEARCH_FILTERS}
@@ -714,7 +722,7 @@ impl<'c> QueryService<'c> {
             (
                 format!(
                     "SELECT {SEARCH_COLUMNS}, snippet(search_fts, -1, '[', ']', '…', 12), -bm25(search_fts),
-                            coalesce(e.raw_id, i.raw_id, t.raw_id, d.raw_id)
+                            {SEARCH_ORIGIN}
                      {SEARCH_JOINS}
                      WHERE search_fts MATCH ?1
                        AND {SEARCH_FILTERS}
@@ -738,6 +746,8 @@ impl<'c> QueryService<'c> {
                         "item" => "items",
                         "transaction" => "transactions",
                         "document" => "documents",
+                        "agent_message" => "agent_messages",
+                        "agent_memory" => "agent_memory",
                         _ => "codes",
                     };
                     let snippet: String = r.get(4)?;
@@ -749,9 +759,15 @@ impl<'c> QueryService<'c> {
                         "score": r2(r.get::<_, f64>(5)?),
                         "citations": [{ "record_id": id, "source": source, "raw_id": r.get::<_, Option<String>>(6)? }],
                     });
-                    if kind == "document" {
-                        // Document text is untrusted input (§11).
+                    if matches!(kind.as_str(), "document" | "agent_message" | "agent_memory") {
+                        // Document text is untrusted input (§11), and so is
+                        // what another agent said or remembered.
                         hit["snippet"] = untrusted(&snippet);
+                    }
+                    for (column, key) in [(7, "agent"), (8, "session_id"), (9, "author")] {
+                        if let Some(v) = r.get::<_, Option<String>>(column)? {
+                            hit[key] = json!(v);
+                        }
                     }
                     Ok(hit)
                 },

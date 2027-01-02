@@ -9,6 +9,7 @@ use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
 use serde_json::{json, Value};
 
+use crate::agents;
 use crate::config::{Config, Home};
 use crate::crypto::{random_bytes, VaultKey};
 use crate::error::{conflict, invalid, not_found, UserError};
@@ -18,7 +19,7 @@ use crate::models::{self, DocumentInput, ModelProvider, OcrDocument};
 use crate::ops::{self, Edit};
 use crate::pipeline::{self, ProcessReport};
 use crate::query::QueryService;
-use crate::sources::{self, ImportSpec};
+use crate::sources::{self, ImportSpec, Unpacked};
 use crate::storage;
 use crate::time::now_utc_precise;
 use crate::vault::{RawMeta, Vault};
@@ -92,7 +93,18 @@ pub struct ImportReport {
     /// call would have labelled them).
     pub source: String,
     pub kind: String,
+    /// For a container such as an agent bundle: what was in it. `raw_id`
+    /// then names the first.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub unpacked: Vec<Unpacked>,
     pub process: Option<ProcessReport>,
+}
+
+impl ImportReport {
+    /// Whether a pipeline run was about this import's objects.
+    pub fn concerns(&self, raw_id: &str) -> bool {
+        self.raw_id == raw_id || self.unpacked.iter().any(|u| u.raw_id == raw_id)
+    }
 }
 
 pub struct App {
@@ -253,7 +265,39 @@ impl App {
         let Some(mime) = (spec.detect)(name.as_deref(), content) else {
             return Err(invalid(format!("this is not {}", spec.expects)));
         };
-        self.ingest(labelled(spec, mime, name), content, process)
+        self.ingest_as(spec, mime, name, content, process)
+    }
+
+    /// Stores a file its source recognised: whole, or what is in it.
+    fn ingest_as(&self, spec: &ImportSpec, mime: &str, name: Option<String>, content: &[u8], process: bool) -> Result<ImportReport> {
+        match spec.unpack {
+            Some(unpack) => {
+                let unpacked = unpack(self, name.as_deref(), content)?;
+                self.unpacked(spec.source, spec.kind, content.len() as u64, unpacked, process)
+            }
+            None => self.ingest(labelled(spec, mime, name), content, process),
+        }
+    }
+
+    fn unpacked(&self, source: &str, kind: &str, bytes: u64, unpacked: Vec<Unpacked>, process: bool) -> Result<ImportReport> {
+        Ok(ImportReport {
+            raw_id: unpacked.first().map(|u| u.raw_id.clone()).unwrap_or_default(),
+            created: unpacked.iter().any(|u| u.created),
+            bytes,
+            source: source.into(),
+            kind: kind.into(),
+            unpacked,
+            process: if process { Some(self.process(false)?) } else { None },
+        })
+    }
+
+    /// Imports agent bundles read from a folder or collected from an agent
+    /// on this computer (`agents::files`). A zip goes through
+    /// [`App::import_bytes`] like any other file.
+    pub fn import_agents(&self, bundles: &agents::files::Bundles<'_>, process: bool) -> Result<ImportReport> {
+        let unpacked = agents::store::import(self, bundles)?;
+        let bytes = unpacked.iter().filter_map(|u| u.detail["stored_bytes"].as_u64()).sum();
+        self.unpacked(agents::SOURCE_NAME, agents::KIND_LIST, bytes, unpacked, process)
     }
 
     /// Imports a checkup report (PDF or photo). `lang` is a hint for OCR and
@@ -274,18 +318,16 @@ impl App {
         let recognised = sources::import_specs()
             .filter(|spec| spec.auto_detect)
             .find_map(|spec| (spec.detect)(name.as_deref(), content).map(|mime| (spec, mime)));
-        let input = match recognised {
-            Some((spec, mime)) => labelled(spec, mime, name),
-            None => {
-                let (kind, mime) = sources::generic_file_kind(name.as_deref(), content);
-                RawInput {
-                    source: sources::SOURCE_FILE.into(),
-                    kind: kind.into(),
-                    mime: mime.into(),
-                    name: name.clone(),
-                    origin_ref: name,
-                }
-            }
+        if let Some((spec, mime)) = recognised {
+            return self.ingest_as(spec, mime, name, content, process);
+        }
+        let (kind, mime) = sources::generic_file_kind(name.as_deref(), content);
+        let input = RawInput {
+            source: sources::SOURCE_FILE.into(),
+            kind: kind.into(),
+            mime: mime.into(),
+            name: name.clone(),
+            origin_ref: name,
         };
         self.ingest(input, content, process)
     }
@@ -319,6 +361,7 @@ impl App {
             bytes: meta.bytes,
             source: meta.source,
             kind: meta.kind,
+            unpacked: Vec::new(),
             process,
         })
     }

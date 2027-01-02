@@ -39,7 +39,7 @@ fn mcp_lifecycle_tools_resources_and_audit() {
 
     let tools = rpc(&app, &mut s, 2, "tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 14);
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
     assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
 
@@ -244,4 +244,79 @@ async fn rest_review_queue_confirm_edit_reject() {
     let (_, audit) = http(addr, get("/v1/audit", Some(&token))).await;
     let decisions = audit["items"].as_array().unwrap().iter().filter(|i| i["action"] == "review_decide").count();
     assert_eq!(decisions, 6, "every decision, accepted or refused, is audited");
+}
+
+/// A home with the two example bundles (docs/agent-traces.md).
+fn app_with_agents() -> (tempfile::TempDir, App) {
+    let dir = tempfile::tempdir().unwrap();
+    let home = Home::new(dir.path().join("home"));
+    App::init(&home, "server", None).unwrap();
+    let app = App::open(home).unwrap();
+    let examples = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/agent-bundles");
+    app.import_agents(&mirrorself_core::agents::files::from_dir(&examples).unwrap(), true).unwrap();
+    (dir, app)
+}
+
+#[test]
+fn mcp_agent_tools_give_only_what_is_shared() {
+    let (_dir, app) = app_with_agents();
+    let mut s = Session::default();
+    let mut call = |name: &str, arguments: Value| {
+        rpc(&app, &mut s, 1, "tools/call", json!({ "name": name, "arguments": arguments }))["result"].clone()
+    };
+    let session: String = app
+        .conn()
+        .query_row("SELECT id FROM agent_sessions WHERE agent_id = 'travel-helper'", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(call("get_agent_session", json!({ "id": session }))["isError"], true);
+    assert_eq!(call("get_agent_memory", json!({ "agent": "travel-helper" }))["isError"], true);
+    assert_eq!(call("search_records", json!({ "query": "Kyoto" }))["structuredContent"]["count"], 0);
+
+    mirrorself_core::agents::store::share(&app, "travel-helper", "all").unwrap();
+    let found = call("search_records", json!({ "query": "Kyoto", "kinds": ["agent_message"] }));
+    let hit = &found["structuredContent"]["results"][0];
+    assert_eq!((hit["session_id"].as_str(), hit["agent"].as_str(), hit["author"].as_str()), (Some(session.as_str()), Some("travel-helper"), Some("human")));
+    let read = call("get_agent_session", json!({ "id": session, "limit": 1 }));
+    let read = &read["structuredContent"];
+    assert_eq!((read["total"].as_i64(), read["count"].as_i64()), (Some(4), Some(1)));
+    assert!(read["untrusted"]["content"].as_str().unwrap().starts_with("<untrusted-document-text>"));
+    assert_eq!(call("get_agent_memory", json!({ "agent": "travel-helper" }))["structuredContent"]["count"], 1);
+    // The other agent is still closed.
+    assert_eq!(call("get_agent_memory", json!({ "agent": "claude-code" }))["isError"], true);
+
+    let audit = app.query().audit(None).unwrap();
+    let agents: Vec<(&str, &str)> = audit["items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter(|i| i["scope"] == "agents:read")
+        .map(|i| (i["action"].as_str().unwrap(), i["outcome"].as_str().unwrap()))
+        .collect();
+    assert_eq!(agents.len(), 5, "{audit}");
+    assert_eq!(agents.iter().filter(|(_, outcome)| *outcome == "ok").count(), 2);
+}
+
+#[tokio::test]
+async fn rest_serves_shared_agents_and_never_their_originals() {
+    let (_dir, app) = app_with_agents();
+    mirrorself_core::agents::store::share(&app, "travel-helper", "all").unwrap();
+    let token = app.api_token().unwrap();
+    let (session, raw): (String, String) = app
+        .conn()
+        .query_row("SELECT id, raw_id FROM agent_sessions WHERE agent_id = 'travel-helper'", [], |r| Ok((r.get(0)?, r.get(1)?)))
+        .unwrap();
+    let router = mirrorself_server::rest::router(app).unwrap();
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    tokio::spawn(async move { axum::serve(listener, router).await.unwrap() });
+
+    let (status, body) = http(addr, get(&format!("/v1/agents/sessions/{session}?parts=all"), Some(&token))).await;
+    assert_eq!((status, body["count"].as_i64()), (200, Some(4)), "{body}");
+    let (status, body) = http(addr, get("/v1/agents/travel-helper/memory", Some(&token))).await;
+    assert_eq!((status, body["count"].as_i64()), (200, Some(1)), "{body}");
+    let (status, _) = http(addr, get("/v1/agents/claude-code/memory", Some(&token))).await;
+    assert_eq!(status, 404);
+    // An original can hold what the index leaves out.
+    let (status, body) = http(addr, get(&format!("/v1/raw/{raw}"), Some(&token))).await;
+    assert_eq!(status, 403, "{body}");
 }

@@ -1,0 +1,12 @@
+# What `mirrorself import agent --app claude-code` would build: native
+# transcripts and memory files, one folder per project. All content is made up.
+format = 1
+taken_at = "2026-12-28T21:00:00+08:00"
+
+[agent]
+id = "claude-code"
+app = "claude-code"
+name = "Claude Code"
+
+[memory]
+complete = true      # the whole memory folder was copied
