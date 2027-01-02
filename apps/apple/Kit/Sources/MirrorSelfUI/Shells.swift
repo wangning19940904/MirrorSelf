@@ -48,6 +48,7 @@ public struct SidebarShell<Footer: View>: View {
     @Environment(Hub.self) private var hub
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var path: [Route] = []
+    @ScaledMetric(relativeTo: .body) private var sidebar: CGFloat = 210
     /// The width next to the sidebar.
     @State private var width: CGFloat = .infinity
     private let footer: Footer
@@ -68,11 +69,12 @@ public struct SidebarShell<Footer: View>: View {
                 }
             }
             .navigationTitle("MirrorSelf")
-            .navigationSplitViewColumnWidth(min: 180, ideal: 210)
+            .navigationSplitViewColumnWidth(min: 180, ideal: sidebar)
             .safeAreaInset(edge: .bottom) {
                 footer
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
+                    .background(.bar)
             }
         } detail: {
             NavigationStack(path: $path) {

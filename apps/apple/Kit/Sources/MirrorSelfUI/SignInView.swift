@@ -5,6 +5,7 @@ import SwiftUI
 /// The home's address, then the ways in that the home offers.
 public struct SignInView<Other: View>: View {
     @Environment(\.webAuthenticationSession) private var browser
+    @Environment(\.dynamicTypeSize) private var textSize
     private let remote: RemoteHome
     private let other: () -> Other
 
@@ -97,9 +98,11 @@ public struct SignInView<Other: View>: View {
     // MARK: the ways in
 
     @ViewBuilder private func ways(_ found: Found) -> some View {
-        HStack(alignment: .firstTextBaseline) {
+        // An address in pieces is hard to check, so large text gives it a line.
+        let row = textSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 8)) : AnyLayout(HStackLayout(alignment: .firstTextBaseline))
+        row {
             Label { Text(found.home.description).fontWeight(.medium) } icon: { Image(systemName: found.home.isSecure ? "lock" : "desktopcomputer") }
-            Spacer()
+            if !textSize.isAccessibilitySize { Spacer() }
             LinkButton("Change") {
                 self.found = nil
                 remote.message = nil

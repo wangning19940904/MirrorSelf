@@ -55,9 +55,12 @@ private struct LocalRoot: View {
             } description: {
                 Text("Create one with `mirrorself init`, open an existing home, or sign in to one at an address.")
             } actions: {
-                Button("Open Home…") { model.chooseHome() }.buttonStyle(.borderedProminent)
-                Button("Open Home at Address…") { model.openAddress() }
-                Button("Try Again") { Task { await local.retry() } }
+                HStack {
+                    Button("Open Home…") { model.chooseHome() }.buttonStyle(.borderedProminent)
+                    Button("Open Home at Address…") { model.openAddress() }
+                    Button("Try Again") { Task { await local.retry() } }
+                }
+                .fixedSize()
             }
         case .failed(let message):
             ContentUnavailableView {
@@ -65,9 +68,12 @@ private struct LocalRoot: View {
             } description: {
                 Text(message).textSelection(.enabled)
             } actions: {
-                Button("Try Again") { Task { await local.retry() } }.buttonStyle(.borderedProminent)
-                Button("Open Home…") { model.chooseHome() }
-                Button("Open Home at Address…") { model.openAddress() }
+                HStack {
+                    Button("Try Again") { Task { await local.retry() } }.buttonStyle(.borderedProminent)
+                    Button("Open Home…") { model.chooseHome() }
+                    Button("Open Home at Address…") { model.openAddress() }
+                }
+                .fixedSize()
             }
         }
     }

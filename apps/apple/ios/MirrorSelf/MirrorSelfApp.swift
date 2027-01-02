@@ -40,13 +40,15 @@ final class AppModel {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var width
+    @Environment(\.dynamicTypeSize) private var textSize
 
     var body: some View {
         Group {
             switch model.remote.state {
             case .open:
                 Group {
-                    if width == .compact {
+                    // Very large text needs the room a sidebar takes.
+                    if width == .compact || textSize.isAccessibilitySize {
                         TabShell()
                     } else {
                         SidebarShell {
