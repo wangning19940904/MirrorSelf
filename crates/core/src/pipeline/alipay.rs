@@ -55,6 +55,7 @@ pub static SOURCE: Source = Source {
         expects: "an Alipay bill: the CSV from 支付宝 → 我的 → 账单 → 开具交易流水证明 / 导出账单",
         detect: detect_bill,
         auto_detect: true,
+        unpack: None,
     }],
     raw: &[RawProcessor {
         processor: PARSE,

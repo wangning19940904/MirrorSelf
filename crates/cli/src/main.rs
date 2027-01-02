@@ -4,6 +4,7 @@
 //! usage or input, 3 not initialized, 4 not found, 5 conflict (e.g. port in
 //! use), 6 denied.
 
+mod cmd_agents;
 mod cmd_items;
 mod cmd_sync;
 mod render;
@@ -51,10 +52,21 @@ enum Command {
     /// Store a file in the vault and process it
     Import {
         /// What the file is: apple-health (export.zip or export.xml from
-        /// Health → Export All Health Data), another source name, or `auto`
-        /// to detect it
+        /// Health → Export All Health Data), agent (a bundle of conversations
+        /// and memory: a folder or zip with an agent.toml), another source
+        /// name, or `auto` to detect it
         source: String,
-        path: PathBuf,
+        /// The file. For `agent` with --app: where that agent keeps its
+        /// files, if not in the usual folder
+        #[arg(required_unless_present = "app")]
+        path: Option<PathBuf>,
+        /// For `agent`: collect conversations and memory from an agent
+        /// installed on this computer
+        #[arg(long, value_parser = ["claude-code", "codex"])]
+        app: Option<String>,
+        /// For `agent` with --app: the agent's id here (default: the product's name)
+        #[arg(long, requires = "app")]
+        id: Option<String>,
         /// For `report` (a checkup report, PDF or photo): its language, a hint for OCR
         #[arg(long, value_parser = ["zh", "en"])]
         lang: Option<String>,
@@ -163,6 +175,9 @@ enum Command {
     /// Scheduled sync from MCP servers and command-line tools
     #[command(subcommand)]
     Sync(cmd_sync::SyncCmd),
+    /// Your agents' conversations and memory: read, share, split, export, delete
+    #[command(subcommand)]
+    Agents(cmd_agents::AgentsCmd),
     /// MCP server
     #[command(subcommand)]
     Mcp(McpCmd),
@@ -399,7 +414,16 @@ fn run(cli: Cli) -> Result<()> {
 fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> String)) -> Result<()> {
     let q = app.query();
     match command {
-        Command::Import { source, path, lang, no_process } if source == mirrorself_core::importers::report::IMPORT => {
+        Command::Import { source, path, app: product, id, lang: None, no_process } if source == mirrorself_core::agents::IMPORT => {
+            cmd_agents::import(app, path.as_deref(), product.as_deref(), id.as_deref(), !no_process, out)?;
+        }
+        Command::Import { app: Some(_), .. } => {
+            return Err(invalid("--app applies to `import agent` only"));
+        }
+        Command::Import { path: None, .. } => {
+            return Err(invalid("name the file to import"));
+        }
+        Command::Import { source, path: Some(path), lang, no_process, .. } if source == mirrorself_core::importers::report::IMPORT => {
             let lang = lang.as_deref().map(Lang::parse).transpose()?;
             let content = std::fs::read(&path).with_context(|| format!("reading {}", path.display()))?;
             let name = path.file_name().map(|n| n.to_string_lossy().into_owned());
@@ -424,8 +448,11 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         Command::Import { lang: Some(_), .. } => {
             return Err(invalid("--lang applies to `import report` only"));
         }
-        Command::Import { source, path, lang: None, no_process } => {
+        Command::Import { source, path: Some(path), lang: None, no_process, .. } => {
             let report = app.import_file(&source, &path, !no_process)?;
+            if !report.unpacked.is_empty() {
+                return cmd_agents::show_import(app, &report, out);
+            }
             let mut v = serde_json::to_value(&report)?;
             // A PDF or an image stored as a plain file may have been
             // recognised as a report by its content.
@@ -437,6 +464,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         }
         Command::Items(cmd) => cmd_items::run(app, cmd, out)?,
         Command::Sync(cmd) => cmd_sync::run(app, cmd, out)?,
+        Command::Agents(cmd) => cmd_agents::run(app, cmd, out)?,
         Command::Process { rebuild } => {
             let report = app.process(rebuild)?;
             out(serde_json::to_value(&report)?, render::process);

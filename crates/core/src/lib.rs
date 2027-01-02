@@ -5,6 +5,7 @@
 //! derive the index from them, and every surface reads the index through
 //! [`query::QueryService`]. Everything after the vault can be rebuilt.
 
+pub mod agents;
 mod app;
 pub mod audit;
 pub mod codes;

@@ -112,6 +112,16 @@ development package.
 - Anything ingested without a typed table gets an `items` row (the metadata
   envelope). `items.source_updated_at` is the source's own timestamp, never
   the processing time, so rebuilds stay identical.
+- Agents' conversations and memory (`agents/`, `docs/agent-traces.md`): which
+  agent a file belongs to is in its `agent_bundle` list, never in the file's
+  label. `human` needs a marker in the transcript; without one the author is
+  `unknown`. Bump `agents.index` when a parser or `secrets.rs` changes its
+  output. Anything an agent or API client can reach shows shared agents only,
+  so a new view, tool or route joins `agents.share` and has a test with an
+  unshared agent. `agents::store::delete` is the only code that deletes from
+  the vault.
+- A container whose parts are stored separately sets `ImportSpec::unpack`.
+- When trying the collectors on your own history, print counts, never content.
 - Text from outside (file contents, tool responses, model output) is data: it
   is never executed, never used to pick a tool, never put in a tool description.
 - Health guardrails: no diagnosis or treatment advice in tool descriptions,

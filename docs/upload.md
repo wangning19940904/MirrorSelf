@@ -7,7 +7,8 @@ web page, and the phone opens it in Safari or Chrome over the local network.
 Each file is stored in the encrypted vault through the same path as
 `mirrorself import auto`: a source that recognises the file claims it (an
 Apple Health export becomes `apple_health_export`, an Alipay bill
-`alipay_bill_csv`), and anything else is kept under a generic kind
+`alipay_bill_csv`, a zip with an `agent.toml` becomes an
+[agent bundle](agent-traces.md)), and anything else is kept under a generic kind
 (`file_pdf`, `file_image`, `file_text`, `file_other`). The pipeline runs
 right after each upload.
 
@@ -196,7 +197,10 @@ were accepted and `pending_review` wait in the queue), or
 other kinds of file, on a hub without OCR, and when recognition is off. It
 holds a type, a date and counts worked out from the file that was sent, and
 never the document's text, so an upload session still reads nothing it did
-not send. Error responses are `{"error": "…", "code": "…"}`
+not send. `unpacked` is present for an agent bundle: one entry per agent
+with its id and how many files were new or had grown. Error responses are `{"error": "…", "code": "…"}`
 with `code` one of `pair_required`, `token_not_allowed`, `wrong_code`,
 `code_expired`, `rate_limited`, `too_large`, `empty`, `bad_name`,
-`interrupted`, `import_failed`.
+`interrupted`, `refused` (the file itself is not acceptable, such as a
+bundle with a mistake in its `agent.toml`; sending it again will not help),
+`import_failed`.

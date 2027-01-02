@@ -48,6 +48,7 @@ pub static SOURCE: Source = Source {
         expects: "an Apple Health export: export.zip or export.xml from the Health app",
         detect: detect_export,
         auto_detect: true,
+        unpack: None,
     }],
     raw: &[RawProcessor {
         processor: PARSE,

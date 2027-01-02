@@ -62,6 +62,7 @@ pub static SOURCE: Source = Source {
         expects: "Feishu calendar events as printed by `lark-cli calendar events instance_view` (JSON)",
         detect: detect_events,
         auto_detect: true,
+        unpack: None,
     }],
     raw: &[RawProcessor {
         processor: PARSE,

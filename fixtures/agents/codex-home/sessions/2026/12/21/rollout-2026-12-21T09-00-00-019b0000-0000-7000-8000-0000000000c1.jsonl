@@ -1,0 +1,10 @@
+{"timestamp":"2026-12-21T01:00:00.000Z","type":"session_meta","payload":{"id":"019b0000-0000-7000-8000-0000000000c1","cwd":"/Users/example/Projects/garden-planner","source":"cli","cli_version":"0.0.0"}}
+{"timestamp":"2026-12-21T01:00:01.000Z","type":"turn_context","payload":{"model":"codex-example-1","cwd":"/Users/example/Projects/garden-planner"}}
+{"timestamp":"2026-12-21T01:00:02.000Z","type":"response_item","payload":{"type":"message","id":"m1","role":"developer","content":[{"type":"input_text","text":"Follow the sandbox rules."}]}}
+{"timestamp":"2026-12-21T01:00:02.000Z","type":"response_item","payload":{"type":"message","id":"m2","role":"user","content":[{"type":"input_text","text":"<environment_context>\n<cwd>/Users/example/Projects/garden-planner</cwd>\n</environment_context>"}]}}
+{"timestamp":"2026-12-21T01:00:03.000Z","type":"event_msg","payload":{"type":"item_completed","item":{"type":"UserMessage","id":"i","content":[{"type":"text","text":"Count the seed packets."}]}}}
+{"timestamp":"2026-12-21T01:00:03.000Z","type":"response_item","payload":{"type":"message","id":"m3","role":"user","content":[{"type":"input_text","text":"Count the seed packets."}]}}
+{"timestamp":"2026-12-21T01:00:04.000Z","type":"response_item","payload":{"type":"reasoning","id":"r1","summary":[],"encrypted_content":"x"}}
+{"timestamp":"2026-12-21T01:00:05.000Z","type":"response_item","payload":{"type":"function_call","id":"f1","call_id":"c1","name":"shell","arguments":"{\"command\":[\"wc\",\"-l\",\"seeds.csv\"]}"}}
+{"timestamp":"2026-12-21T01:00:06.000Z","type":"response_item","payload":{"type":"function_call_output","id":"o1","call_id":"c1","output":"42 seeds.csv"}}
+{"timestamp":"2026-12-21T01:00:08.000Z","type":"response_item","payload":{"type":"message","id":"m4","role":"assistant","content":[{"type":"output_text","text":"There are 42 packets."}]}}

@@ -525,3 +525,34 @@ async fn refusals_are_readable_when_the_request_body_is_not_used() {
     assert_eq!(send_and_wait(s.lan, head, &big).await.status, 400);
     assert_eq!(s.app().raw_list().unwrap()["count"], 0);
 }
+
+#[tokio::test]
+async fn an_agent_bundle_uploads_as_one_file() {
+    use std::io::Write;
+    let bundle = |id: &str| {
+        let mut z = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
+        let opts = zip::write::SimpleFileOptions::default();
+        for (name, text) in [
+            ("helper/agent.toml", format!("format = 1\n[agent]\nid = \"{id}\"\n")),
+            ("helper/memory/tea.md", "The user likes tea.".to_string()),
+        ] {
+            z.start_file(name, opts).unwrap();
+            z.write_all(text.as_bytes()).unwrap();
+        }
+        z.finish().unwrap().into_inner()
+    };
+    let s = start(UploadSettings::default()).await;
+    let session = paired_session(&s).await;
+    let r = upload(s.lan, Some(&session), "helper.zip", &bundle("helper")).await;
+    assert_eq!((r.status, r.body["kind"].as_str(), r.body["created"].as_bool()), (201, Some("agent_bundle"), Some(true)), "{}", r.text);
+    assert_eq!(r.body["errors"], json!([]));
+    assert_eq!((r.body["unpacked"][0]["agent"].as_str(), r.body["unpacked"][0]["new_files"].as_i64()), (Some("helper"), Some(1)));
+    assert!(!r.text.contains("likes tea"));
+
+    let again = upload(s.lan, Some(&session), "helper.zip", &bundle("helper")).await;
+    assert_eq!((again.status, again.body["created"].as_bool()), (200, Some(false)), "{}", again.text);
+    let bad = upload(s.lan, Some(&session), "helper.zip", &bundle("Not An Id")).await;
+    assert_eq!(bad.status, 400, "{}", bad.text);
+    let agents = mirrorself_core::agents::query::list(s.app().conn()).unwrap();
+    assert_eq!((agents["count"].as_i64(), agents["items"][0]["memory"].as_i64()), (Some(1), Some(1)));
+}

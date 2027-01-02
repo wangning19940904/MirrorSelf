@@ -10,6 +10,7 @@
 
 use anyhow::Result;
 use rusqlite::{params, Connection};
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::config::Config;
@@ -18,6 +19,7 @@ use crate::labs::Dictionary;
 use crate::models::ModelProvider;
 use crate::pipeline::Processor;
 use crate::vault::{RawMeta, Vault};
+use crate::App;
 
 /// How one kind of file is recognised and labelled when it enters the vault.
 pub struct ImportSpec {
@@ -39,6 +41,25 @@ pub struct ImportSpec {
     /// Such a source can still read the generic kinds afterwards and decide
     /// from the content, as `report` does for uploaded PDFs and images.
     pub auto_detect: bool,
+    /// For a file that is a container: stores what is in it and returns one
+    /// entry per object that stands for a part, instead of the file being
+    /// stored whole as `kind`. `None` for everything that is one object.
+    pub unpack: Option<Unpack>,
+}
+
+/// See [`ImportSpec::unpack`]. Checks the whole container before storing any of it.
+pub type Unpack = fn(app: &App, name: Option<&str>, content: &[u8]) -> Result<Vec<Unpacked>>;
+
+/// One thing a container held.
+#[derive(Debug, Clone, Serialize)]
+pub struct Unpacked {
+    /// The raw object that stands for it.
+    pub raw_id: String,
+    /// False when the vault already held the same.
+    pub created: bool,
+    /// What was stored, for display.
+    #[serde(flatten)]
+    pub detail: Value,
 }
 
 /// What a per-object processor is given besides the bytes.
@@ -155,6 +176,7 @@ pub static SOURCES: &[&Source] = &[
     &crate::pipeline::files::SOURCE,
     &crate::sync::SOURCE,
     &crate::pipeline::report::SOURCE,
+    &crate::agents::SOURCE,
 ];
 
 pub fn import_specs() -> impl Iterator<Item = &'static ImportSpec> {

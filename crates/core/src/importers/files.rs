@@ -165,13 +165,13 @@ fn text_file(x: &mut Extracted, mime: &str, content: &[u8]) {
 }
 
 /// `---\n…\n---\n` at the very start of a Markdown file.
-fn split_front_matter(text: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_front_matter(text: &str) -> Option<(&str, &str)> {
     let rest = text.strip_prefix("---\n")?;
     let end = rest.find("\n---\n").map(|i| (i, i + 5)).or_else(|| rest.strip_suffix("\n---").map(|r| (r.len(), rest.len())))?;
     Some((&rest[..end.0], &rest[end.1..]))
 }
 
-fn front_matter_value(front: &str, keys: &[&str]) -> Option<String> {
+pub(crate) fn front_matter_value(front: &str, keys: &[&str]) -> Option<String> {
     for line in front.lines() {
         let Some((k, v)) = line.split_once(':') else { continue };
         if keys.contains(&k.trim()) {
@@ -185,7 +185,7 @@ fn front_matter_value(front: &str, keys: &[&str]) -> Option<String> {
 }
 
 /// The first ATX heading (`# …`) outside code fences.
-fn first_heading(text: &str) -> Option<String> {
+pub(crate) fn first_heading(text: &str) -> Option<String> {
     let mut fenced = false;
     for line in text.lines() {
         let t = line.trim_start();

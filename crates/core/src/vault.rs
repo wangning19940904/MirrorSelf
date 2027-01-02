@@ -101,6 +101,12 @@ impl Vault {
         Ok((meta, content))
     }
 
+    /// Removes an object for good. Raw objects are immutable; only a deletion
+    /// the user asked for comes here.
+    pub(crate) fn delete(&self, id: &str) -> Result<()> {
+        self.storage.delete(id)
+    }
+
     pub fn list_ids(&self) -> Result<Vec<String>> {
         let mut ids = Vec::new();
         let mut cursor: Option<String> = None;

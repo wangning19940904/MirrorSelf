@@ -23,6 +23,7 @@ use axum::body::Body;
 use http_body_util::BodyExt;
 use mirrorself_core::config::ServerConfig;
 use mirrorself_core::crypto::{random_bytes, sha256_hex};
+use mirrorself_core::error::{user_error, UserError};
 use mirrorself_core::time::now_utc_string;
 use mirrorself_core::App;
 use serde::Deserialize;
@@ -589,7 +590,13 @@ async fn upload(State(s): State<UploadState>, Query(q): Query<UploadParams>, req
             let status = if report["created"] == true { StatusCode::CREATED } else { StatusCode::OK };
             (status, Json(report)).into_response()
         }
-        Ok(Err(e)) => fail(StatusCode::INTERNAL_SERVER_ERROR, "import_failed", format!("could not store the file: {e:#}")),
+        // The file itself was refused, such as an agent bundle with a bad
+        // agent.toml: sending it again will not help.
+        Ok(Err(e)) => match user_error(&e) {
+            Some(UserError::Invalid(why)) => fail(StatusCode::BAD_REQUEST, "refused", why.clone()),
+            Some(UserError::Conflict(why)) => fail(StatusCode::CONFLICT, "refused", why.clone()),
+            _ => fail(StatusCode::INTERNAL_SERVER_ERROR, "import_failed", format!("could not store the file: {e:#}")),
+        },
         Err(_) => fail(StatusCode::INTERNAL_SERVER_ERROR, "import_failed", "the import worker failed"),
     }
 }
@@ -647,7 +654,7 @@ fn import(app: &App, name: Option<String>, content: &[u8]) -> anyhow::Result<Val
     let errors: Vec<Value> = match app.process(false) {
         Ok(p) => p
             .errors()
-            .filter(|r| r.raw_id.is_none() || r.raw_id.as_deref() == Some(report.raw_id.as_str()))
+            .filter(|r| r.raw_id.as_deref().is_none_or(|id| report.concerns(id)))
             .map(|r| json!({ "processor": r.processor, "status": r.status, "error": r.error }))
             .collect(),
         Err(e) => vec![json!({ "processor": "pipeline", "status": "error", "error": format!("{e:#}") })],
@@ -661,6 +668,10 @@ fn import(app: &App, name: Option<String>, content: &[u8]) -> anyhow::Result<Val
         "name": name,
         "errors": errors,
     });
+    // Which agents a bundle held, and how much of it was new.
+    if !report.unpacked.is_empty() {
+        out["unpacked"] = serde_json::to_value(&report.unpacked)?;
+    }
     // A PDF or an image may have turned out to be a checkup report. The
     // answer holds a type, a date and counts derived from the file that was
     // just sent, and no document text.

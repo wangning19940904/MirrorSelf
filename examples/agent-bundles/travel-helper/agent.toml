@@ -1,0 +1,8 @@
+# The smallest useful bundle: an agent MirrorSelf has no parser for.
+# Zip the folder that holds this file and upload it. See docs/agent-traces.md.
+format = 1
+
+[agent]
+id = "travel-helper"
+name = "Travel helper"
+note = "A chat assistant; conversation copied by hand"

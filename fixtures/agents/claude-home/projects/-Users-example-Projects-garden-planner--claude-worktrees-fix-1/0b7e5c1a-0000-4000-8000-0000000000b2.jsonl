@@ -1,0 +1,2 @@
+{"type":"user","uuid":"u-0015","sessionId":"0b7e5c1a-0000-4000-8000-0000000000b2","timestamp":"2026-12-28T17:00:00.000Z","cwd":"/Users/example/Projects/garden-planner","turnOrigin":"human","message":{"role":"user","content":"Rename the beds file."}}
+{"type":"assistant","uuid":"u-0016","sessionId":"0b7e5c1a-0000-4000-8000-0000000000b2","timestamp":"2026-12-28T17:00:10.000Z","cwd":"/Users/example/Projects/garden-planner","message":{"role":"assistant","content":[{"type":"text","text":"Renamed it to beds.csv."}],"model":"claude-example-1"}}
