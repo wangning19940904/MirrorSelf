@@ -3,6 +3,7 @@ import SwiftUI
 
 struct OverviewView: View {
     @Environment(Hub.self) private var hub
+    @Environment(\.narrow) private var narrow
 
     var body: some View {
         AsyncContent(load: {
@@ -52,7 +53,7 @@ struct OverviewView: View {
         var parts = [Fmt.date(m["date"].string)]
         if let b = m["baseline_28d"].double { parts.append("28-day baseline \(Fmt.value(b, m["unit"].string))") }
         if let z = m["z"].double { parts.append(Fmt.z(z)) }
-        return parts.joined(separator: " · ")
+        return parts.joined(separator: narrow ? "\n" : " · ")
     }
 
     @ViewBuilder private func notableDays(_ items: [JSON]) -> some View {

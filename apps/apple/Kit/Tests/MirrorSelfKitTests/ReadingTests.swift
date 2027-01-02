@@ -85,6 +85,8 @@ final class ReadingTests: XCTestCase {
         XCTAssertEqual(Fmt.instant("2027-01-02T07:09:30.040923Z"), Fmt.instant("2027-01-02T15:09:30+08:00"))
         XCTAssertNotNil(Fmt.instant("2027-01-02T07:09:39Z"))
         XCTAssertNil(Fmt.instant("yesterday"))
+        XCTAssertEqual(Fmt.z(-0.04), "z 0")
+        XCTAssertEqual(Fmt.number(-0.5), "-0.5")
     }
 
     func testMoney() {

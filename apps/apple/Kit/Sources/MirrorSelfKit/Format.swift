@@ -17,7 +17,10 @@ public enum Fmt {
     public static func number(_ v: Double?, digits: Int? = nil) -> String {
         guard let v, v.isFinite else { return "–" }
         let max = digits ?? (abs(v) >= 1000 ? 0 : abs(v) >= 100 ? 1 : 2)
-        return v.formatted(.number.precision(.fractionLength(0...max)))
+        let style = FloatingPointFormatStyle<Double>.number.precision(.fractionLength(0...max))
+        // What rounds to nothing has no sign: "0", not "-0".
+        let text = v.formatted(style)
+        return v < 0 && text == (-0.0).formatted(style) ? 0.0.formatted(style) : text
     }
 
     /// Every digit the API sent, with a point and no grouping: 1.015 and 1.02

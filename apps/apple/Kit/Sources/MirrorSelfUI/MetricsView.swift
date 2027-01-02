@@ -298,9 +298,16 @@ struct MetricChart: View {
                     .annotation(position: .top, spacing: 4, overflowResolution: .init(x: .fit(to: .chart), y: .fit(to: .chart))) { tip(p) }
             }
         }
-        .chartXScale(domain: domain)
+        // Room at the end for the label of a tick on the last day.
+        .chartXScale(domain: domain, range: .plotDimension(endPadding: 18))
         .chartYScale(domain: .automatic(includesZero: series.bar))
         .chartXSelection(value: $selected)
+        .chartXAxis {
+            AxisMarks { _ in
+                AxisGridLine()
+                AxisValueLabel(anchor: .top)
+            }
+        }
         .chartYAxis {
             AxisMarks { v in
                 AxisGridLine()

@@ -4,7 +4,8 @@ import SwiftUI
 import UniformTypeIdentifiers
 
 /// A file from the vault on its way to a place the person chooses. That is
-/// the only way anything from the API is written to disk.
+/// the only way anything from the API is written to disk. It goes out as plain
+/// data under its own name, whatever kind of file it is.
 struct ExportedFile: FileDocument {
     static let readableContentTypes: [UTType] = [.data]
     let data: Data
@@ -39,7 +40,7 @@ private struct Originals: ViewModifier {
                     self.error = error.localizedDescription
                 }
             }
-            .fileExporter(isPresented: $saving, document: file.map { ExportedFile(data: $0.data) }, contentTypes: [file?.type ?? .data],
+            .fileExporter(isPresented: $saving, document: file.map { ExportedFile(data: $0.data) }, contentTypes: [.data],
                           defaultFilename: file?.name) { done(failed: $0) } onCancellation: { file = nil }
             .fileDialogMessage(Text("Save the original file from the vault (decrypted)."))
             .alert("Couldn’t save the original", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {} message: {
@@ -53,12 +54,6 @@ private struct Originals: ViewModifier {
     private func done(failed result: Result<URL, any Error>) {
         file = nil
         if case .failure(let e) = result { error = e.localizedDescription }
-    }
-}
-
-extension APIClient.Original {
-    var type: UTType {
-        UTType(filenameExtension: (name as NSString).pathExtension) ?? UTType(mimeType: mime.components(separatedBy: ";")[0]) ?? .data
     }
 }
 
@@ -102,10 +97,12 @@ struct OriginalView: View {
                 self.error = error.localizedDescription
             }
         }
-        .fileExporter(isPresented: $saving, document: file.map { ExportedFile(data: $0.data) }, contentType: file?.type ?? .data,
+        .fileExporter(isPresented: $saving, document: file.map { ExportedFile(data: $0.data) }, contentType: .data,
                       defaultFilename: file?.name) { result in
             if case .failure(let e) = result { error = e.localizedDescription }
         }
+        .onDisappear { if let file { Traces.clear(named: file.name) } }
+        .coveredWhenAway()
     }
 
     private struct Preview: View {

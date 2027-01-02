@@ -13,7 +13,14 @@ struct MirrorSelfApp: App {
                 .environment(model)
                 .environment(model.hub)
                 .tint(Palette.accent)
-                .task { model.remote.restore() }
+                .task {
+                    Traces.clear()
+                    model.remote.restore()
+                    #if DEBUG
+                    // `-section labs` opens a section at launch, for screenshots.
+                    if let s = UserDefaults.standard.string(forKey: "section").flatMap(AppSection.init) { model.hub.show(s) }
+                    #endif
+                }
         }
     }
 }
@@ -33,7 +40,6 @@ final class AppModel {
 struct RootView: View {
     @Environment(AppModel.self) private var model
     @Environment(\.horizontalSizeClass) private var width
-    @Environment(\.scenePhase) private var phase
 
     var body: some View {
         Group {
@@ -53,17 +59,6 @@ struct RootView: View {
                 SignInView(model.remote)
             }
         }
-        .overlay { if phase != .active { Cover() } }
-    }
-}
-
-/// Hides the home while the app is not in front: iOS keeps a picture of the
-/// last screen on disk and shows it in the app switcher.
-private struct Cover: View {
-    var body: some View {
-        Rectangle()
-            .fill(Color(uiColor: .systemBackground))
-            .overlay { Logo().frame(width: 72, height: 72) }
-            .ignoresSafeArea()
+        .coveredWhenAway()
     }
 }

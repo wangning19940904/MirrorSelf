@@ -26,12 +26,15 @@ struct FilesView: View {
 
 private struct FileRow: View {
     @Environment(Hub.self) private var hub
+    @Environment(\.dynamicTypeSize) private var textSize
     let item: JSON
     @State private var whole = false
 
     var body: some View {
+        let layout = textSize.isAccessibilitySize
+            ? AnyLayout(VStackLayout(alignment: .leading, spacing: 6)) : AnyLayout(HStackLayout(alignment: .top))
         VStack(alignment: .leading, spacing: 6) {
-            HStack(alignment: .top) {
+            layout {
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item["title"].string ?? item["file_name"].string ?? item["id"].string ?? "").font(.headline)
                     Flow {
@@ -41,7 +44,7 @@ private struct FileRow: View {
                     }
                     Text(about).font(.callout).foregroundStyle(.secondary)
                 }
-                Spacer(minLength: 8)
+                if !textSize.isAccessibilitySize { Spacer(minLength: 8) }
                 if let raw = item["raw_id"].string ?? item["citations"].array.compactMap({ $0["raw_id"].string }).first {
                     LinkButton("Original…") { hub.showOriginal(raw, name: item["file_name"].string) }
                 }

@@ -6,7 +6,11 @@ struct SearchView: View {
     @State private var text = ""
     @State private var query = ""
 
+    #if os(macOS)
     private static let prompt = "Search events, merchants, people, files, metrics…"
+    #else
+    private static let prompt = "Events, people, files, metrics…"
+    #endif
 
     var body: some View {
         #if os(macOS)

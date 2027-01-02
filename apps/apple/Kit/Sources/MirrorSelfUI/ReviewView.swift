@@ -47,16 +47,13 @@ struct ReviewRow: View {
             if let error { Text(error).foregroundStyle(Palette.bad).font(.callout) }
         }
         .padding(.vertical, 6)
-        .confirmationDialog("Reject this value?", isPresented: $rejecting, titleVisibility: .visible) {
-            Button("Reject", role: .destructive) { decide(["action": "reject"]) }
-        } message: {
-            Text("It stays out of Labs.")
-        }
     }
+
+    private var name: String { item["analyte_name_as_printed"].string ?? "" }
 
     private var facts: some View {
         VStack(alignment: .leading, spacing: 3) {
-            Text(item["analyte_name_as_printed"].string ?? "").fontWeight(.semibold)
+            Text(name).fontWeight(.semibold)
             if let display = item["display"].string, display != item["analyte_name_as_printed"].string {
                 Text("→ \(display)\(item["code"].string.map { " (\($0))" } ?? "")" as String).foregroundStyle(.secondary)
             }
@@ -91,7 +88,13 @@ struct ReviewRow: View {
                 editing.toggle()
             }
             .buttonStyle(.bordered)
-            Button("Reject", role: .destructive) { rejecting = true }.buttonStyle(.bordered)
+            Button("Reject", role: .destructive) { rejecting = true }.buttonStyle(.bordered).tint(Palette.bad)
+                // Names the value: where this opens differs by platform.
+                .confirmationDialog(Text("Reject \(name)?" as String), isPresented: $rejecting, titleVisibility: .visible) {
+                    Button("Reject", role: .destructive) { decide(["action": "reject"]) }
+                } message: {
+                    Text("It stays out of Labs.")
+                }
             if let raw = item["source"]["raw_id"].string {
                 LinkButton("Original…") { hub.showOriginal(raw, name: "report") }.padding(.leading, 4)
             }

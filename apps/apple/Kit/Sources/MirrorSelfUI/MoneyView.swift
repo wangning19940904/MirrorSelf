@@ -105,6 +105,13 @@ struct MoneyView: View {
                             BarMark(x: .value("Date", p.date, unit: .day), y: .value(currency, p.value))
                                 .foregroundStyle(Palette.event("transaction"))
                         }
+                        .chartXScale(range: .plotDimension(endPadding: 18))
+                        .chartXAxis {
+                            AxisMarks { _ in
+                                AxisGridLine()
+                                AxisValueLabel(anchor: .top)
+                            }
+                        }
                         .frame(height: min(chartHeight, 300))
                         .dynamicTypeSize(...DynamicTypeSize.accessibility1)
                     }

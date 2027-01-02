@@ -30,6 +30,12 @@ struct TimelineView: View {
 
     var body: some View {
         List {
+            if narrow {
+                Section { chips }
+                    .listRowInsets(EdgeInsets())
+                    .listRowBackground(Color.clear)
+                    .listRowSeparator(.hidden)
+            }
             ForEach(days) { day in
                 Section(Fmt.longDay(day.date)) {
                     ForEach(day.events) { TimelineRow(event: $0.event) }
@@ -56,7 +62,7 @@ struct TimelineView: View {
         #endif
         .overlay { if days.isEmpty && loading { ProgressView() } }
         .refreshable { await load(reset: true) }
-        .safeAreaInset(edge: .top, spacing: 0) { filterBar }
+        .safeAreaInset(edge: .top, spacing: 0) { if !narrow { filterBar } }
         .toolbar {
             if narrow {
                 ToolbarItem(placement: .primaryAction) {
@@ -78,34 +84,33 @@ struct TimelineView: View {
         }
     }
 
-    @ViewBuilder private var filterBar: some View {
-        if narrow {
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(Self.filters, id: \.0) { value, title in
-                        Chip(text: title, on: types == value) { types = value }
-                    }
+    private var chips: some View {
+        ScrollView(.horizontal, showsIndicators: false) {
+            HStack(spacing: 8) {
+                ForEach(Self.filters, id: \.0) { value, title in
+                    Chip(text: title, on: types == value) { types = value }
                 }
-                .padding(.horizontal, 16)
-                .padding(.vertical, 8)
             }
-            .background(.bar)
-        } else {
-            VStack(spacing: 0) {
-                HStack {
-                    Picker("Show", selection: $types) {
-                        ForEach(Self.filters, id: \.0) { Text($0.1).tag($0.0) }
-                    }
-                    .fixedSize()
-                    Spacer()
-                    rangePicker.pickerStyle(.segmented).labelsHidden().frame(width: 300)
-                }
-                .padding(.horizontal, 20)
-                .padding(.vertical, 10)
-                Divider()
-            }
-            .background(.bar)
+            .padding(.vertical, 1)
         }
+        .scrollClipDisabled()
+    }
+
+    private var filterBar: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Picker("Show", selection: $types) {
+                    ForEach(Self.filters, id: \.0) { Text($0.1).tag($0.0) }
+                }
+                .fixedSize()
+                Spacer()
+                rangePicker.pickerStyle(.segmented).labelsHidden().frame(width: 300)
+            }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 10)
+            Divider()
+        }
+        .background(.bar)
     }
 
     private func load(reset: Bool) async {

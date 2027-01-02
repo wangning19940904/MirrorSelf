@@ -141,9 +141,15 @@ public struct TabShell: View {
     private var more: some View {
         List(Self.rest) { section in
             NavigationLink(value: Route.section(section)) {
-                Label(section.title, systemImage: section.icon)
+                HStack {
+                    Label(section.title, systemImage: section.icon)
+                    Spacer()
+                    if section == .review, hub.pendingReview > 0 {
+                        Text(String(hub.pendingReview)).foregroundStyle(.secondary)
+                            .accessibilityLabel(Text("\(hub.pendingReview) waiting" as String))
+                    }
+                }
             }
-            .badge(section == .review ? hub.pendingReview : 0)
         }
         .navigationTitle("More")
     }
