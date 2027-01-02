@@ -61,7 +61,7 @@ use crate::sources::{
 use crate::vault::RawMeta;
 
 pub const OCR: Processor = Processor { name: "report.ocr", version: "1.1.0" };
-pub const EXTRACT: Processor = Processor { name: "report.extract", version: "1.2.0" };
+pub const EXTRACT: Processor = Processor { name: "report.extract", version: "1.3.0" };
 
 pub static SOURCE: Source = Source {
     imports: &[ImportSpec {
@@ -79,7 +79,7 @@ pub static SOURCE: Source = Source {
     accepts,
     data,
     pre_derive: &[GlobalStage {
-        processor: Processor { name: "ops.replay", version: "1.0.0" },
+        processor: Processor { name: "ops.replay", version: "1.1.0" },
         run: replay_ops,
     }],
     post_link: &[GlobalStage {
@@ -492,9 +492,9 @@ impl Evidence {
 const INSERT_LAB: &str = "INSERT OR IGNORE INTO observations
   (id, fp, code_system, code, value_num, value_text, unit, start_ts, end_ts, tz_offset, local_date,
    source_name, source_tier, ref_low, ref_high, flag, document_id, raw_id, run_id, confidence, status,
-   page, bbox, label, ref_text, value_canonical, unit_canonical, extracted, review, panel)
+   page, bbox, label, ref_text, value_canonical, unit_canonical, extracted, review, panel, value_as_printed)
   VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?8, 0, ?9, ?10, 2, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-          ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)";
+          ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)";
 
 fn extract(
     conn: &Connection,
@@ -647,7 +647,8 @@ fn extract(
             v.unit_canonical,
             serde_json::to_string(r)?,
             review.to_string(),
-            r.panel
+            r.panel,
+            v.value_as_printed
         ])? as u64;
         if status == "pending" {
             pending += 1;
@@ -705,6 +706,7 @@ mod tests {
             loinc: None,
             value: Some(value),
             value_text: None,
+            value_as_printed: None,
             unit: Some(unit.into()),
             ref_low: None,
             ref_high: None,

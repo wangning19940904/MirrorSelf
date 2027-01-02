@@ -46,6 +46,19 @@ pub struct RowSpec {
     pub truth: Truth,
 }
 
+impl RowSpec {
+    /// The value as drawn, without the flag and unit drawn with it
+    /// (`2.71 (H)`, `0.875mmol/l↓`).
+    pub fn printed_value(&self) -> &str {
+        if let Some(words) = &self.truth.value_text {
+            return words;
+        }
+        let drawn = self.value.trim_start_matches(['↑', '↓']);
+        let end = drawn.find(|c: char| !(c.is_ascii_digit() || matches!(c, '.' | ','))).unwrap_or(drawn.len());
+        &drawn[..end]
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct SectionSpec {
     pub title: String,

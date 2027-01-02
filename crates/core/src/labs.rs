@@ -709,16 +709,16 @@ impl Dictionary {
     }
 
     /// A value printed with its unit and no space, as phone apps do:
-    /// `3.86mmol/l` → (3.86, `mmol/l`). `None` unless what follows the number is
+    /// `3.86mmol/l` → (`3.86`, `mmol/l`). `None` unless what follows the number is
     /// a known unit, so `109/L` (10⁹/L without its superscript) stays a unit.
-    pub fn split_number_unit(&self, s: &str) -> Option<(f64, String)> {
+    pub fn split_number_unit(&self, s: &str) -> Option<(PrintedNumber, String)> {
         let t = fold(s);
         let t = t.trim();
         let end = t.char_indices().find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | ','))).map(|(i, _)| i)?;
         let (number, unit) = (&t[..end], t[end..].trim());
-        let value = parse_number(number)?;
+        let number = printed_number(number)?;
         self.normalize_unit(unit)?;
-        Some((value, unit.to_string()))
+        Some((number, unit.to_string()))
     }
 
     /// Keeps the index in step with the dictionary: in the `codes` table
@@ -932,6 +932,33 @@ pub fn parse_number(s: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// A number and the text it was printed as, which the number alone cannot
+/// give back: `4.20` and `4.2` are one value printed by two labs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintedNumber {
+    pub value: f64,
+    /// The digits and separators as printed (`4.20`, `5,20`, `1,200`), folded
+    /// and without spaces.
+    pub text: String,
+}
+
+/// [`parse_number`], keeping the text.
+pub fn printed_number(s: &str) -> Option<PrintedNumber> {
+    let value = parse_number(s)?;
+    Some(PrintedNumber { value, text: fold(s).chars().filter(|c| !c.is_whitespace()).collect() })
+}
+
+/// Whether `printed` is how this result was printed: a number that reads as
+/// `value`, or the words themselves. Once a person has changed the value it
+/// no longer is. The value may have been through JSON since it was read,
+/// which can change its last bit but never a printed digit.
+pub fn is_printed_as(printed: &str, value: Option<f64>, value_text: Option<&str>) -> bool {
+    match value {
+        Some(v) => parse_number(printed).is_some_and(|p| (p - v).abs() <= 4.0 * f64::EPSILON * v.abs()),
+        None => value_text == Some(printed),
+    }
+}
+
 /// A reference range as printed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefRange {
@@ -1102,6 +1129,15 @@ mod tests {
         assert_eq!(parse_number("5,20"), Some(5.2));
         assert_eq!(parse_number("1,200"), Some(1200.0));
         assert_eq!(parse_number("3.6O"), None);
+        for (printed, value, text) in [("4.20", 4.2, "4.20"), (" ５.１０ ", 5.1, "5.10"), ("5,20", 5.2, "5,20"), ("1,200", 1200.0, "1,200"), ("1 200", 1200.0, "1200")] {
+            assert_eq!(printed_number(printed), Some(PrintedNumber { value, text: text.into() }));
+            assert!(is_printed_as(text, Some(value), None));
+        }
+        assert!(!is_printed_as("4.20", Some(4.21), None) && !is_printed_as("4.20", None, Some("4.2")) && !is_printed_as("<4.20", Some(4.2), None));
+        assert!(is_printed_as("阴性", None, Some("阴性")) && !is_printed_as("阴性", None, None));
+        // One bit off is JSON's doing; the next printed digit is a correction.
+        assert!(is_printed_as("1.66308243727598", Some(f64::from_bits(1.66308243727598_f64.to_bits() + 1)), None));
+        assert!(!is_printed_as("1.66308243727598", Some(1.66308243727599), None));
         assert_eq!(parse_range("＜5,20").unwrap().high, Some(5.2));
         assert_eq!(parse_range("3.5-9.5").map(|r| (r.low, r.high)), Some((Some(3.5), Some(9.5))));
         assert_eq!(parse_range("0~3.40").map(|r| (r.low, r.high)), Some((Some(0.0), Some(3.4))));
@@ -1114,8 +1150,9 @@ mod tests {
         assert_eq!(parse_range("1.20-2.40-").map(|r| (r.low, r.high, r.text)), Some((Some(1.2), Some(2.4), "1.20-2.40".into())));
         assert!(parse_range("(阴性（-）)").is_some_and(|r| r.low.is_none() && r.text == "阴性(-)"));
         assert_eq!(flag_direction("(H)"), Some(Direction::High));
-        assert_eq!(Dictionary::builtin().split_number_unit("3.86mmol/l"), Some((3.86, "mmol/l".into())));
-        assert_eq!(Dictionary::builtin().split_number_unit("21.6U/L"), Some((21.6, "U/L".into())));
+        let printed = |value, text: &str, unit: &str| Some((PrintedNumber { value, text: text.into() }, unit.to_string()));
+        assert_eq!(Dictionary::builtin().split_number_unit("3.86mmol/l"), printed(3.86, "3.86", "mmol/l"));
+        assert_eq!(Dictionary::builtin().split_number_unit("21.60U/L"), printed(21.6, "21.60", "U/L"));
         assert_eq!(Dictionary::builtin().split_number_unit("109/L"), None);
         assert_eq!(normalize_unit("pg/mL"), Some("pg/mL"));
         assert_eq!(flag_direction("↑"), Some(Direction::High));

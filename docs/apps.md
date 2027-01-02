@@ -21,7 +21,10 @@ the audit log, and it adds no new way in. The apps in
 
 Health guardrails hold here too: flags and ranges are shown as printed on the
 report, never judged, and wording stays descriptive (values, baselines,
-standard deviations). Lab values are never rounded.
+standard deviations). Lab values are never rounded: they are shown as the
+report prints them (`value_as_printed`, 4.20 and not 4.2), and one without
+printed text, such as a value corrected in review, is a plain number with a
+decimal point and no grouping, whatever the browser's language.
 
 ## How it is served
 
