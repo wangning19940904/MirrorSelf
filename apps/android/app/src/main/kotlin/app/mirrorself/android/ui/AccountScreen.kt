@@ -34,21 +34,10 @@ private val CLIENTS = mapOf("web" to "Web console", "ios" to "iPhone", "macos" t
 @Composable
 fun AccountScreen(home: HomeModel) {
     val app = LocalContext.current.mirrorSelf
-    val format = LocalFormat.current
     var leaving by remember { mutableStateOf(false) }
-    LoadedPage(home.account, subtitle = null) { page ->
-        item {
-            val google = page.current["method"].str?.let { it == "google" } ?: home.session.google
-            Panel(title = "Signed in") {
-                Text(
-                    if (google) page.current["email"].str ?: home.session.email ?: "With Google" else "With the API token",
-                    style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
-                )
-                Muted("to ${home.session.home}")
-                page.current["expires_at"].str?.let { Muted("Ends ${format.date(it)}, unless the app is used before then.") }
-                OutlinedButton(onClick = { leaving = true }, modifier = Modifier.padding(top = 10.dp)) { Text("Sign out") }
-            }
-        }
+    // The way out is there whether or not the home answers: it may have moved.
+    LoadedPage(home.account, subtitle = null, without = { item { SignedInHere(home, null) { leaving = true } } }) { page ->
+        item { SignedInHere(home, page.current) { leaving = true } }
         item {
             val others = page.sessions?.filterNot { it["current"].bool }
             Panel(title = "Other signed-in devices") {
@@ -74,6 +63,21 @@ fun AccountScreen(home: HomeModel) {
             },
             dismissButton = { TextButton(onClick = { leaving = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+private fun SignedInHere(home: HomeModel, current: JsonElement?, onLeave: () -> Unit) {
+    val format = LocalFormat.current
+    val google = current["method"].str?.let { it == "google" } ?: home.session.google
+    Panel(title = "Signed in") {
+        Text(
+            if (google) current["email"].str ?: home.session.email ?: "With Google" else "With the API token",
+            style = MaterialTheme.typography.bodyLarge, fontWeight = FontWeight.SemiBold,
+        )
+        Muted("to ${home.session.home}")
+        current["expires_at"].str?.let { Muted("Ends ${format.date(it)}, unless the app is used before then.") }
+        OutlinedButton(onClick = onLeave, modifier = Modifier.padding(top = 10.dp)) { Text("Sign out") }
     }
 }
 

@@ -2,7 +2,9 @@
 
 A way to look at a home without an agent. It is a client of the REST API
 (`/v1`), so it sees exactly what an API client sees, its reads are written to
-the audit log, and it adds no new way in.
+the audit log, and it adds no new way in. The apps in
+[`apps/apple`](../apps/apple/README.md) and
+[`apps/android`](../apps/android/README.md) have the same sections.
 
 | Section | What it shows | Endpoints |
 | --- | --- | --- |

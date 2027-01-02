@@ -1,13 +1,16 @@
 import MirrorSelfKit
 import SwiftUI
 
-/// Who is signed in here, the other devices that are, and the way out.
+/// Who is signed in here, the other devices that are, and the way out. The
+/// way out is there whether or not the home answers: it may have moved.
 struct AccountView: View {
     @Environment(Hub.self) private var hub
     @Environment(\.account) private var account
     @State private var ending: SessionInfo?
     @State private var leaving = false
     @State private var error: String?
+    @State private var page: Loaded?
+    @State private var problem: String?
 
     private struct Loaded: Sendable {
         let me: SessionInfo?
@@ -16,29 +19,51 @@ struct AccountView: View {
     }
 
     var body: some View {
-        AsyncContent(load: {
-            async let me = hub.call { try await $0.currentSession() }
-            async let sessions = hub.call { try await $0.sessions() }
-            return try await Loaded(me: me, sessions: sessions)
-        }) { (d: Loaded) in
-            Form {
-                here(d.me)
-                others(d.sessions, me: d.me)
-                if let error { Section { Text(error).foregroundStyle(Palette.bad) } }
-                if let remote = account.remote {
-                    Section {
-                        Button("Sign out", role: .destructive) { leaving = true }
-                            .confirmationDialog("Sign out of \(remote.home?.description ?? "this home")?" as String, isPresented: $leaving, titleVisibility: .visible) {
-                                Button("Sign out", role: .destructive) { Task { await remote.signOut() } }
-                            }
-                    } footer: {
-                        Text(hub.client?.hasSession == true
-                            ? "Ends this device’s session at the home and removes its token from this device."
-                            : "Removes the API token from this device. The token itself stays valid.")
-                    }
+        Form {
+            if let problem {
+                Section {
+                    Label { Text(problem) } icon: { Image(systemName: "exclamationmark.triangle") }
+                    Button("Try Again") { hub.reload() }
                 }
             }
-            .formStyle(.grouped)
+            here(page?.me)
+            if let page {
+                others(page.sessions, me: page.me)
+            } else if problem == nil {
+                Section { ProgressView().frame(maxWidth: .infinity) }
+            }
+            if let error { Section { Text(error).foregroundStyle(Palette.bad) } }
+            if let remote = account.remote {
+                Section {
+                    Button("Sign out", role: .destructive) { leaving = true }
+                        .confirmationDialog("Sign out of \(remote.home?.description ?? "this home")?" as String, isPresented: $leaving, titleVisibility: .visible) {
+                            Button("Sign out", role: .destructive) { Task { await remote.signOut() } }
+                        }
+                } footer: {
+                    Text(signedInWithGoogle
+                        ? "Ends this device’s session at the home and removes its token from this device."
+                        : "Removes the API token from this device. The token itself stays valid.")
+                }
+            }
+        }
+        .formStyle(.grouped)
+        .refreshable { await load() }
+        .task(id: hub.generation) { await load() }
+    }
+
+    private var signedInWithGoogle: Bool { hub.client?.hasSession == true }
+
+    private func load() async {
+        do {
+            async let me = hub.call { try await $0.currentSession() }
+            async let sessions = hub.call { try await $0.sessions() }
+            let loaded = try await Loaded(me: me, sessions: sessions)
+            guard !Task.isCancelled else { return }
+            page = loaded
+            problem = nil
+        } catch is CancellationError {
+        } catch {
+            problem = error.localizedDescription
         }
     }
 
@@ -48,7 +73,7 @@ struct AccountView: View {
         Section("Signed in") {
             if let email = me?.email { row("Account", email) }
             row("Home", account.homeName ?? hub.client?.home.description ?? "–")
-            if me?.method == "google" {
+            if signedInWithGoogle {
                 row("With", "Google")
                 if let me {
                     row("This device", me.deviceName)

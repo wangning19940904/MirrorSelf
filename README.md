@@ -40,6 +40,12 @@ System Architecture v1*, plus the multi-source demo described in
 - **Web console.** The same home in a browser: overview, timeline, metric
   charts with baselines, money, labs, the review queue, files, search and the
   audit log ([docs/apps.md](docs/apps.md)).
+- **Apps.** The same sections in an app for the iPhone, iPad and Mac
+  ([apps/apple](apps/apple/README.md)) and for Android
+  ([apps/android](apps/android/README.md)). You build them yourself; they
+  sign in to your home and keep no copy of its data.
+- **Sign in with Google.** Your home asks Google itself, and lets in only the
+  addresses you list ([docs/google-sign-in.md](docs/google-sign-in.md)).
 - **Derived data.** Daily aggregates, 28-day personal baselines and z-scores,
   sleep sessions, workouts, notable deviations on a timeline, device and
   activity entities with links, and full-text search.
@@ -612,7 +618,9 @@ file as a record, or code; see "Not yet".
 
 ## Not yet
 
-The iOS app and sync (M3), remote MCP with OAuth 2.1 grants, scopes and
+Reading Apple Health directly on the phone (the rest of M3; the app opens a
+home but sends it no health data), signed and published builds of the apps,
+remote MCP with OAuth 2.1 grants, scopes and
 redaction (M4), device mode (M5), Android and Huawei import (M6), LLM
 extraction providers for lab reports,
 cloud storage adapters, FHIR and Parquet export, and vector search.
@@ -641,11 +649,14 @@ crates/core     schema, vault, storage, source registry, importers, pipeline,
                 scheduled sync, model enrichment, OCR model providers, QueryService
 crates/server   REST API (axum), upload page, web console and MCP server (stdio)
 crates/cli      the mirrorself binary
+apps/           the iPhone, iPad and Mac apps (apps/apple) and the Android app
+                (apps/android)
 fixtures/       synthetic fixtures used by the tests, one folder per source
                 (checkup reports: fixtures/reports)
 examples/       schema packs to start from (examples/schema), also in the binary
 docs/           the demo plan and one guide per source and feature
 tools/          fixture generators (synthetic reports: render.swift, regenerate.sh)
+                and a throwaway home for trying the apps (tools/apps)
 ```
 
 See `AGENTS.md` for build and test commands and project conventions.

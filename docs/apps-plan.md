@@ -1,9 +1,11 @@
 # Plan: Google sign-in and apps for Mac, iPhone and Android
 
-Status: all three parts are built (2027-01-02), each on its own branch; not yet
-merged or tried with the real Google. This page is the contract between the three
-workstreams that build it (server, Apple, Android). It replaces the line in
-`docs/extension-plan.md` that pauses the macOS app.
+Status: all three parts are built and merged into one branch (2027-01-02). The
+iPhone and Android apps were tried against one home with a stand-in for Google;
+the Mac app's sign-in still has to go through a browser once. Not tried: the
+real Google, a home at an `https://` address, a real phone. This page is the
+contract between the three workstreams that built it (server, Apple, Android).
+It replaces the line in `docs/extension-plan.md` that pauses the macOS app.
 
 ## Goal
 
@@ -149,7 +151,8 @@ allowed_emails = ["you@example.com"]  # exact addresses, case ignored
   (`docs/apps.md`): Overview, Timeline, Metrics, Money, Labs, Review, Files,
   Search, Audit log. Files also adds files (`POST /v1/upload`, raw body,
   `x-file-name` percent-encoded). Plus *Account*: who is signed in, the other
-  signed-in devices with *End session*, and *Sign out*.
+  signed-in devices with *End session*, and *Sign out*. *Sign out* is there
+  also when the home does not answer: it may have moved.
 - The interface is in English, like the console. Follow the platform's own
   conventions, light and dark, and large text sizes.
 

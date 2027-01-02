@@ -53,16 +53,24 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 
-/** A section that is one answer of the home: pull to refresh, and an error keeps what was there. */
+/**
+ * A section that is one answer of the home: pull to refresh, and an error keeps
+ * what was there. [without] shows for as long as there is no answer at all.
+ */
 @Composable
-fun <T : Any> LoadedPage(loaded: Loaded<T>, subtitle: String?, content: LazyListScope.(T) -> Unit) {
+fun <T : Any> LoadedPage(loaded: Loaded<T>, subtitle: String?, without: LazyListScope.() -> Unit = {}, content: LazyListScope.(T) -> Unit) {
     val value = loaded.value
     val error = loaded.error
     PullToRefreshBox(isRefreshing = loaded.loading && value != null, onRefresh = loaded::load, modifier = Modifier.fillMaxSize()) {
         PageList {
             if (subtitle != null) item(key = "subtitle") { Subtitle(subtitle) }
             if (error != null) item(key = "error") { ErrorBox(error, onRetry = loaded::load) }
-            if (value != null) content(value) else if (error == null) item(key = "loading") { LoadingBox() }
+            if (value != null) {
+                content(value)
+            } else {
+                without()
+                if (error == null) item(key = "loading") { LoadingBox() }
+            }
         }
     }
 }
