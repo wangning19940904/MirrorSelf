@@ -30,6 +30,7 @@ use serde_json::{json, Value};
 
 use crate::front::Visitor;
 use crate::rest::constant_time_eq;
+use crate::signin::{Caller, SignIn};
 
 /// The upload page: one self-contained HTML file, no external requests.
 pub const PAGE: &str = include_str!("../assets/upload.html");
@@ -270,12 +271,14 @@ fn hex(bytes: &[u8]) -> String {
 }
 
 /// State for the upload routes. `lan` is true on the LAN listener, where the
-/// API token is refused so that it never travels over the local network.
+/// API token and session tokens are refused so that neither ever travels over
+/// the local network.
 #[derive(Clone)]
 pub(crate) struct UploadState {
     pub app: Arc<Mutex<App>>,
     pub token: Arc<String>,
     pub uploads: Arc<Uploads>,
+    pub signin: Arc<SignIn>,
     pub lan: bool,
 }
 
@@ -292,6 +295,8 @@ pub(crate) fn routes(state: UploadState) -> Router {
 
 enum Credential {
     ApiToken,
+    /// Somebody signed in, under their session's name in the audit log.
+    SignedIn(String),
     Session(String),
 }
 
@@ -299,6 +304,7 @@ impl Credential {
     fn audit_identity(&self, peer: Option<IpAddr>) -> (&'static str, String) {
         match self {
             Credential::ApiToken => (crate::rest::ACTOR, crate::front::client_id(crate::rest::CLIENT)),
+            Credential::SignedIn(name) => (crate::rest::ACTOR, crate::front::with_visitor(name.clone())),
             Credential::Session(label) => (SESSION_ACTOR, with_peer(format!("session-{label}"), peer)),
         }
     }
@@ -324,7 +330,7 @@ fn peer(req: &Request) -> Option<IpAddr> {
 }
 
 /// A JSON error with a stable machine-readable `code` for the page.
-fn fail(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
+pub(crate) fn fail(status: StatusCode, code: &str, message: impl Into<String>) -> Response {
     let mut resp = (status, Json(json!({ "error": message.into(), "code": code }))).into_response();
     resp.headers_mut().insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if status == StatusCode::UNAUTHORIZED {
@@ -334,7 +340,7 @@ fn fail(status: StatusCode, code: &str, message: impl Into<String>) -> Response 
 }
 
 impl UploadState {
-    fn authenticate(&self, headers: &HeaderMap) -> Result<Credential, Box<Response>> {
+    async fn authenticate(&self, headers: &HeaderMap) -> Result<Credential, Box<Response>> {
         let Some(presented) = bearer(headers) else {
             return Err(Box::new(fail(StatusCode::UNAUTHORIZED, "pair_required", "pair this device first")));
         };
@@ -347,6 +353,19 @@ impl UploadState {
                 )));
             }
             return Ok(Credential::ApiToken);
+        }
+        if presented.starts_with(mirrorself_core::auth::TOKEN_PREFIX) {
+            if self.lan {
+                return Err(Box::new(fail(
+                    StatusCode::FORBIDDEN,
+                    "token_not_allowed",
+                    "a signed-in session is not accepted on the LAN address; pair this device instead",
+                )));
+            }
+            return match self.signin.check(presented).await {
+                Some(session) => Ok(Credential::SignedIn(Caller::audit_id(&session))),
+                None => Err(Box::new(fail(StatusCode::UNAUTHORIZED, "sign_in_required", "this session has ended; sign in again"))),
+            };
         }
         match self.uploads.check_session(presented) {
             SessionCheck::Valid(label) => Ok(Credential::Session(label)),
@@ -514,7 +533,7 @@ async fn upload(State(s): State<UploadState>, Query(q): Query<UploadParams>, req
         .and_then(|v| v.to_str().ok())
         .and_then(|v| v.parse::<u64>().ok());
 
-    let credential = match s.authenticate(&parts.headers) {
+    let credential = match s.authenticate(&parts.headers).await {
         Ok(c) => c,
         Err(resp) => {
             // Read what a legitimate upload could have sent, so the client

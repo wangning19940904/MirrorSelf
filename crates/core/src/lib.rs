@@ -7,6 +7,7 @@
 
 mod app;
 pub mod audit;
+pub mod auth;
 pub mod codes;
 pub mod collections;
 pub mod config;

@@ -129,7 +129,7 @@ pub fn run(app: &App, cmd: SyncCmd, out: Out<'_>) -> Result<()> {
     Ok(())
 }
 
-fn read_stdin_secret() -> Result<String> {
+pub(crate) fn read_stdin_secret() -> Result<String> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         eprintln!("Paste the secret and press Enter (input is visible; prefer --from-env VAR or a pipe):");

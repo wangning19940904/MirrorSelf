@@ -63,11 +63,17 @@ impl SecretStore {
     /// The key is derived from the index subkey with its own HKDF label, so
     /// it changes with the vault key and is never stored.
     pub fn open(home: &Home, keys: &SubKeys) -> Self {
+        Self::open_as(home, keys, FILE_NAME, INFO)
+    }
+
+    /// A store in another file, for secrets that recipes must not reach.
+    /// `info` gives it a key of its own.
+    pub(crate) fn open_as(home: &Home, keys: &SubKeys, file_name: &str, info: &[u8]) -> Self {
         let ikm = hex::decode(keys.index_key_hex()).expect("index key is hex");
-        let hk = Hkdf::<Sha256>::new(Some(INFO), &ikm);
+        let hk = Hkdf::<Sha256>::new(Some(info), &ikm);
         let mut key = [0u8; 32];
-        hk.expand(INFO, &mut key).expect("32 bytes is a valid HKDF output length");
-        Self { path: Self::path_for(home), key }
+        hk.expand(info, &mut key).expect("32 bytes is a valid HKDF output length");
+        Self { path: home.root().join(file_name), key }
     }
 
     fn load(&self) -> Result<SecretFile> {

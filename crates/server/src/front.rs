@@ -57,11 +57,24 @@ impl Front {
         self.public_host.is_some()
     }
 
+    /// The address this request was sent to, when it is one of the home's own:
+    /// the public one, or this computer. Nothing else in the request counts.
+    pub(crate) fn origin(&self, headers: &HeaderMap) -> Option<String> {
+        let host = headers.get(header::HOST)?.to_str().ok()?.to_ascii_lowercase();
+        let name = without_port(&host);
+        if self.public_host.as_deref() == Some(name) {
+            return Some(format!("https://{name}"));
+        }
+        let port = &host[name.len()..];
+        let good_port = port.is_empty() || port[1..].parse::<u16>().is_ok();
+        (is_loopback_name(name) && good_port).then(|| format!("http://{host}"))
+    }
+
     fn answers(&self, headers: &HeaderMap) -> bool {
         let Some(public) = &self.public_host else { return true };
         let Some(host) = headers.get(header::HOST).and_then(|v| v.to_str().ok()) else { return false };
         let host = without_port(host).to_ascii_lowercase();
-        host == *public || matches!(host.as_str(), "localhost" | "127.0.0.1" | "[::1]")
+        host == *public || is_loopback_name(&host)
     }
 
     /// The visitor's address: what the proxy says, or the other end of the
@@ -93,6 +106,10 @@ fn public_host(url: &str) -> Result<String> {
     }
 }
 
+fn is_loopback_name(host: &str) -> bool {
+    matches!(host, "localhost" | "127.0.0.1" | "[::1]")
+}
+
 fn without_port(host: &str) -> &str {
     match host.rsplit_once(':') {
         Some((name, port)) if port.bytes().all(|b| b.is_ascii_digit()) && (!name.contains(':') || name.ends_with(']')) => name,
@@ -107,13 +124,27 @@ pub(crate) struct Visitor(pub Option<IpAddr>);
 tokio::task_local! {
     /// Set while a request that came through the public address is handled.
     static REMOTE: Option<IpAddr>;
+    /// Set while a request with a session is handled: what the audit log
+    /// calls it.
+    static SESSION: String;
+}
+
+/// Runs `f` as the session the audit log knows as `name`.
+pub(crate) async fn as_session<F: std::future::Future>(name: String, f: F) -> F::Output {
+    SESSION.scope(name, f).await
+}
+
+/// Who the audit log says made this request: its session, or `client`. From
+/// outside, with the visitor's address.
+pub(crate) fn client_id(client: &str) -> String {
+    with_visitor(SESSION.try_with(String::clone).unwrap_or_else(|_| client.to_string()))
 }
 
 /// `client`, with the visitor's address when the request came from outside.
-pub(crate) fn client_id(client: &str) -> String {
+pub(crate) fn with_visitor(client: String) -> String {
     match REMOTE.try_with(|ip| *ip).ok().flatten() {
         Some(ip) => format!("{client}@{ip}"),
-        None => client.to_string(),
+        None => client,
     }
 }
 
@@ -142,6 +173,8 @@ pub(crate) async fn guard(State(front): State<Arc<Front>>, mut req: Request, nex
 /// whatever came before it, so nobody can lock the owner out.
 pub(crate) struct Refusals {
     recent: Mutex<VecDeque<(Instant, Option<IpAddr>)>>,
+    per_visitor: usize,
+    altogether: usize,
 }
 
 const WINDOW: Duration = Duration::from_secs(60);
@@ -150,7 +183,12 @@ const ALTOGETHER: usize = 100;
 
 impl Refusals {
     pub(crate) fn new() -> Self {
-        Self { recent: Mutex::new(VecDeque::new()) }
+        Self::with_limits(PER_VISITOR, ALTOGETHER)
+    }
+
+    /// Other limits per minute, for other things than refused tokens.
+    pub(crate) fn with_limits(per_visitor: usize, altogether: usize) -> Self {
+        Self { recent: Mutex::new(VecDeque::new()), per_visitor, altogether }
     }
 
     /// Counts a refusal. `Err` is how many seconds to wait, when there were
@@ -166,12 +204,12 @@ impl Refusals {
             recent.pop_front();
         }
         let wait = |t: Instant| WINDOW.saturating_sub(now.duration_since(t)).as_secs().max(1);
-        if recent.len() >= ALTOGETHER {
+        if recent.len() >= self.altogether {
             return Err(wait(recent[0].0));
         }
         let mut same = recent.iter().filter(|(_, ip)| *ip == from);
         if let Some((oldest, _)) = same.next() {
-            if 1 + same.count() >= PER_VISITOR {
+            if 1 + same.count() >= self.per_visitor {
                 return Err(wait(*oldest));
             }
         }
@@ -213,6 +251,26 @@ mod tests {
         }
         assert!(Front::from_config(&config(None, Some("cf-connecting-ip"))).is_err(), "a header nobody vouches for");
         assert!(Front::from_config(&config(Some("https://a.example.com"), Some("not a header"))).is_err());
+    }
+
+    #[test]
+    fn only_the_homes_own_addresses_are_an_origin() {
+        let public = Front::from_config(&config(Some("https://a.example.com"), None)).unwrap();
+        let local = Front::default();
+        let origin = |front: &Front, host: &str| {
+            let mut h = HeaderMap::new();
+            h.insert(header::HOST, HeaderValue::from_str(host).unwrap());
+            front.origin(&h)
+        };
+        assert_eq!(origin(&public, "A.example.com:443").as_deref(), Some("https://a.example.com"));
+        assert_eq!(origin(&public, "127.0.0.1:12500").as_deref(), Some("http://127.0.0.1:12500"));
+        assert_eq!(origin(&local, "localhost").as_deref(), Some("http://localhost"));
+        for other in ["evil.test", "127.0.0.1.evil.test", "127.0.0.1:99999", "127.0.0.1:1@evil.test", "localhost:80/x", ""] {
+            assert_eq!(origin(&public, other), None, "{other}");
+            assert_eq!(origin(&local, other), None, "{other}");
+        }
+        assert_eq!(origin(&local, "a.example.com"), None);
+        assert_eq!(local.origin(&HeaderMap::new()), None);
     }
 
     #[test]

@@ -5,6 +5,7 @@
 //! use), 6 denied.
 
 mod cmd_agent;
+mod cmd_auth;
 mod cmd_items;
 mod cmd_proposals;
 mod cmd_schema;
@@ -170,6 +171,9 @@ enum Command {
     /// Scheduled sync from MCP servers and command-line tools
     #[command(subcommand)]
     Sync(cmd_sync::SyncCmd),
+    /// Google sign-in, and who is signed in
+    #[command(subcommand)]
+    Auth(cmd_auth::AuthCmd),
     /// For agents that run commands: the same tools as MCP
     #[command(subcommand)]
     Agent(cmd_agent::AgentCmd),
@@ -452,6 +456,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         }
         Command::Items(cmd) => cmd_items::run(app, cmd, out)?,
         Command::Sync(cmd) => cmd_sync::run(app, cmd, out)?,
+        Command::Auth(cmd) => cmd_auth::run(app, cmd, out)?,
         Command::Proposals(cmd) => cmd_proposals::run(app, cmd, out)?,
         Command::Process { rebuild } => {
             let report = app.process(rebuild)?;

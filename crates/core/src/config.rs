@@ -5,6 +5,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::AuthConfig;
 use crate::enrich::ModelConfig;
 use crate::sync::{recipe, Recipe};
 
@@ -86,6 +87,9 @@ pub struct Config {
     pub pipeline: PipelineConfig,
     #[serde(default)]
     pub server: ServerConfig,
+    /// Who may sign in, and how (`[auth]`, docs/google-sign-in.md).
+    #[serde(default, skip_serializing_if = "AuthConfig::is_unset")]
+    pub auth: AuthConfig,
     /// Optional model for files that rules cannot read (`[model]`).
     #[serde(default, skip_serializing_if = "ModelConfig::is_unset")]
     pub model: ModelConfig,
@@ -225,6 +229,7 @@ impl Config {
             storage: storage.into(),
             pipeline: PipelineConfig::default(),
             server: ServerConfig::default(),
+            auth: AuthConfig::default(),
             model: ModelConfig::default(),
             sync: Vec::new(),
             ocr: OcrConfig::default(),
