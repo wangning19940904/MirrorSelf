@@ -145,7 +145,8 @@ development package.
   the processing time, so rebuilds stay identical.
 - `docs/extension-plan.md` is the current plan: text search over every file,
   formats for any kind of record, and agent proposals, with who owns which
-  file. New lab-layout rules and the macOS app are paused.
+  file. New lab-layout rules are paused. `docs/apps-plan.md` is the plan and
+  contract for Google sign-in and the apps (`apps/`).
 - Every router is wrapped in `front::guard` (`crates/server/src/front.rs`):
   host names, visitor address, no-store. A new listener gets it too, and a
   route's audit entry uses `front::client_id`. `serve` with

@@ -26,7 +26,7 @@ touching Rust, and both still sync a month later.
 
 - New lab-layout rules (`models/rules.rs`). Fix a wrong value; do not add
   support for another layout.
-- The macOS app (`apps/macos`, PR 4).
+- ~~The macOS app (PR 4).~~ Resumed on 2027-01-02: `docs/apps-plan.md`.
 
 ## Rules for every workstream
 
