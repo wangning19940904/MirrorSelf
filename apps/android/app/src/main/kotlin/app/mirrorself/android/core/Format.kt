@@ -124,13 +124,16 @@ class Format(
         fun unit(unit: String?): String = UNITS[unit] ?: unit.orEmpty()
 
         /**
-         * A lab value as read. It is never rounded, since 1.015 and 1.02 are
-         * different results, and always has a point and no grouping, whatever
-         * the phone's region: the range beside it is text from the report.
+         * A lab value as the report prints it: 4.20, which as a number is
+         * 4.2. One without printed text, such as a value corrected in review,
+         * is never rounded, since 1.015 and 1.02 are different results, and
+         * has a point and no grouping whatever the phone's region: the range
+         * beside it is text from the report.
          */
         fun lab(record: JsonElement?): String {
             val value = record["value"].decimal ?: return record["value_text"].str ?: "–"
-            return "${plain(value)} ${unit(record["unit"].str)}".trim()
+            val shown = record["value_as_printed"].str?.takeIf { it.isNotEmpty() } ?: plain(value)
+            return "$shown ${unit(record["unit"].str)}".trim()
         }
 
         /** All digits that say something, and no exponent. */

@@ -36,12 +36,15 @@ public enum Fmt {
         return "\(plain)"
     }
 
-    /// A lab value as read from the report, with its unit; the report's own
-    /// words where it has no number.
+    /// A lab value as the report prints it ("4.20"), with its unit; the
+    /// report's own words where it has no number. One without printed text,
+    /// such as a value corrected in review, is `exact`.
     public static func lab(_ r: JSON) -> String {
         if case .number(let v) = r["value"] {
+            let printed = r["value_as_printed"].string ?? ""
+            let value = printed.isEmpty ? exact(v) : printed
             let u = unit(r["unit"].string)
-            return u.isEmpty ? exact(v) : "\(exact(v)) \(u)"
+            return u.isEmpty ? value : "\(value) \(u)"
         }
         guard let text = r["value_text"].string, !text.isEmpty else { return "–" }
         return text

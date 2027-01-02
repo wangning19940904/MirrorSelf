@@ -15,6 +15,16 @@ final class ReadingTests: XCTestCase {
         }
     }
 
+    func testLabValuesAreShownAsPrinted() throws {
+        for (sent, printed) in [("4.2", "4.20"), ("134.0", "134"), ("70.0", "70.0"), ("5.3", "5,30"), ("1480.0", "1,480"), ("1.6630824372759857", "1.663082437275985663")] {
+            XCTAssertEqual(Fmt.lab(try json(#"{"value":\#(sent),"value_as_printed":"\#(printed)","unit":"g/L"}"#)), "\(printed) g/L")
+        }
+        // A corrected value has no printed text, and an older home sends none.
+        XCTAssertEqual(Fmt.lab(try json(#"{"value":150.0,"value_as_printed":null,"unit":"U/L"}"#)), "150 U/L")
+        XCTAssertEqual(Fmt.lab(try json(#"{"value":4.2,"value_as_printed":""}"#)), "4.2")
+        XCTAssertEqual(Fmt.lab(try json(#"{"value":null,"value_text":"<1.30","value_as_printed":"<1.30","unit":"ng/mL"}"#)), "<1.30")
+    }
+
     /// Two and three decimals are how labs print; none may change on the way.
     func testEveryThousandthSurvives() throws {
         for i in 0..<20_000 {

@@ -45,6 +45,19 @@ class FormatTest {
     }
 
     @Test
+    fun `lab values are shown as printed`() {
+        assertEquals("4.20 mmol/L", lab("""{"value":4.2,"value_as_printed":"4.20","unit":"mmol/L"}"""))
+        assertEquals("134 g/L", lab("""{"value":134.0,"value_as_printed":"134","unit":"g/L"}"""))
+        assertEquals("70.0", lab("""{"value":70.0,"value_as_printed":"70.0"}"""))
+        assertEquals("5,30", lab("""{"value":5.3,"value_as_printed":"5,30"}"""))
+        assertEquals("1.663082437275985663", lab("""{"value":1.6630824372759857,"value_as_printed":"1.663082437275985663"}"""))
+        // A corrected value has no printed text, and an older home sends none.
+        assertEquals("150 U/L", lab("""{"value":150.0,"value_as_printed":null,"unit":"U/L"}"""))
+        assertEquals("4.2", lab("""{"value":4.2,"value_as_printed":""}"""))
+        assertEquals("<1.30", lab("""{"value":null,"value_text":"<1.30","value_as_printed":"<1.30","unit":"ng/mL"}"""))
+    }
+
+    @Test
     fun `lab values have a point, no grouping and no empty decimals in every region`() {
         assertEquals("250000 /uL", lab("""{"value":250000.0,"unit":"/uL"}"""))
         assertEquals("1480", lab("""{"value":1480.0}"""))

@@ -100,8 +100,9 @@ connected device. It also removes the app afterwards, and its sign-in with it.
 - **Plain HTTP** is refused except to the phone itself, by the app and again by
   Android (`network_security_config.xml`). For a home on another machine use
   HTTPS; see [`docs/public-access.md`](../../docs/public-access.md).
-- **Lab values** are shown with the digits the home sends, never rounded, and
-  with a point in every language. Flags and ranges are the report's own.
+- **Lab values** are shown as the report prints them (4.20, not 4.2). One
+  without printed text, such as a corrected value, is never rounded and has a
+  point in every language. Flags and ranges are the report's own.
 - **Text from files** is shown as plain text, never as links or formatting.
 
 ### Photos
