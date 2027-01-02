@@ -1,8 +1,8 @@
 # Reach your home over the internet
 
-MirrorSelf listens on loopback and has no TLS or user accounts of its own. To
-reach it from outside, put something in front of it on the same machine that
-has both. This page uses a Cloudflare Tunnel with Cloudflare Access; any
+MirrorSelf listens on loopback and has no TLS of its own. To reach it from
+outside, put something in front of it on the same machine that has, and a
+second sign-in if you want one. This page uses a Cloudflare Tunnel with Cloudflare Access; any
 reverse proxy with TLS and a sign-in works the same way. If only your own
 devices need it, a private network such as Tailscale is simpler and exposes
 nothing.
@@ -12,8 +12,9 @@ browser ── HTTPS ──> Cloudflare (sign-in) ── tunnel ──> cloudfla
                                                         (checks the sign-in again)
 ```
 
-A visitor passes two locks: the Access sign-in, then the API token on
-MirrorSelf's own sign-in page. No port is opened on the server.
+A visitor passes two locks: the Access sign-in, then MirrorSelf's own, with
+[Google](google-sign-in.md) or the API token. No port is opened on the
+server.
 
 **What it means to keep a home on a server.** The vault is encrypted, but the
 key (`vault.key`) has to be on the same machine for MirrorSelf to read it, so
@@ -105,10 +106,31 @@ DNS. It is not needed to run the tunnel: delete it from the server.
 Check from another network, signed out: every path, `/v1/health` included,
 must lead to the Access sign-in.
 
+## The apps and Cloudflare Access
+
+Access answers every request without its cookie with its own sign-in page. A
+browser can pass it; the apps for Mac, iPhone and Android cannot, so behind
+Access as set up above **they do not connect**. There are two ways to have
+them:
+
+- **A private network** such as Tailscale on the server and your devices.
+  Access stays as it is, and only your devices reach the home. `public_url`
+  must be the `https://` name the apps use, so a home serves either this name
+  or the public one.
+- **Let the apps' paths past Access:** in Zero Trust, a second self-hosted
+  application for the same host name with the paths `/v1/*`, `/auth/*` and
+  `/console.css`, and a policy with the action *Bypass* for everyone. The
+  console at `/` stays behind Access.
+
+The second way removes a lock from the data. Anybody can then send requests to
+`/v1`, and what keeps them out is MirrorSelf's own check: a 256-bit token or a
+session started by an address in `allowed_emails`, with limits on wrong ones.
+Set up [Google sign-in](google-sign-in.md) and try it first, then decide.
+
 ## Use it
 
-- **Sign in:** open the address, pass the Access sign-in, then paste the API
-  token. Read it over SSH: `cat /var/lib/mirrorself/home/api.token`.
+- **Sign in:** open the address, pass the Access sign-in, then continue with
+  Google if it is set up, or paste the API token. Read it over SSH: `cat /var/lib/mirrorself/home/api.token`.
 - **Add files:** Files → Add files, or the phone page at `/upload` with the
   pairing code from `journalctl -u mirrorself`.
 - **Replace the token:** put a new one in `api.token` and restart

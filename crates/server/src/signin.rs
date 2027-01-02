@@ -42,6 +42,8 @@ const CODE_TTL: Duration = Duration::from_secs(2 * 60);
 /// Attempts and codes held at once; the oldest gives way.
 const MAX_HELD: usize = 1000;
 const STARTS_PER_MINUTE: usize = 20;
+/// From everybody together. High, so that few can keep the owner out.
+const ALL_STARTS_PER_MINUTE: usize = 5000;
 const MAX_TOKEN_BODY: usize = 4096;
 
 const PAGE_CSP: &str = "default-src 'none'; style-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'";
@@ -153,7 +155,7 @@ impl SignIn {
             sessions: SessionStore::new(app.home(), auth),
             attempts: Held::new(ATTEMPT_TTL),
             codes: Held::new(CODE_TTL),
-            starts: Refusals::with_limits(STARTS_PER_MINUTE, usize::MAX),
+            starts: Refusals::with_limits(STARTS_PER_MINUTE, ALL_STARTS_PER_MINUTE),
             wrong_codes: Refusals::new(),
         })
     }

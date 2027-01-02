@@ -135,7 +135,8 @@ decrypted. Set `MIRRORSELF_HOME` or pass `--home` to use another directory.
 
 `mirrorself serve` also serves a web console at <http://127.0.0.1:12500/>.
 Sign in with the token in `~/.mirrorself/api.token`
-(`pbcopy < ~/.mirrorself/api.token`). It reads through the REST API, so its
+(`pbcopy < ~/.mirrorself/api.token`), or with your Google account once
+[that is set up](docs/google-sign-in.md). It reads through the REST API, so its
 reads appear in the audit log. See [docs/apps.md](docs/apps.md).
 
 To open it from anywhere, put a tunnel and a sign-in in front of it on the
@@ -275,7 +276,9 @@ block is 12500–12599) and exits if the port is taken. Send the token from
 | `GET /v1/items?from&to&types&status&located_only&include_text` | Files and generic records with metadata |
 | `POST /v1/upload?name=…` | Store one file (raw request body); see docs/upload.md |
 | `GET /upload` | The phone upload page |
-| `GET /` | The web console (static; signs in with the API token) |
+| `GET /` | The web console (static; signs in with Google or the API token) |
+| `GET /v1/auth/config` · `GET /auth/google/start` · `POST /v1/auth/token` | Google sign-in, no auth; see docs/google-sign-in.md |
+| `GET /v1/auth/session` · `GET /v1/auth/sessions` · `DELETE /v1/auth/sessions/{id}` · `POST /v1/auth/sign-out` | Who is signed in; ending sessions |
 | `POST /v1/query/sql` | Read-only SQL over `v_*` views |
 | `GET /v1/audit` | Access log |
 | `GET /v1/raw/{id}` | The original file |

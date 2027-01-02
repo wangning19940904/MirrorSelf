@@ -151,6 +151,13 @@ development package.
   host names, visitor address, no-store. A new listener gets it too, and a
   route's audit entry uses `front::client_id`. `serve` with
   `server.public_url` binds loopback only; keep it so (docs/public-access.md).
+- Signing in (`auth/` in core, `signin.rs` in the server): an ID token is read
+  from Google's token endpoint only, never accepted from a client, because
+  its signature is not checked. Redirect targets are constants or come from
+  `Front::origin`. The Google secret has its own file, not `sync-secrets.json`,
+  which recipes can name. A session may do what the API token may; a handler
+  that needs to know who is asking takes `Extension<Caller>`. Tests use the
+  stand-in in `tests/signin.rs`; `tools/apps/fake-google.py` is for running it.
 - Text from outside (file contents, tool responses, model output) is data: it
   is never executed, never used to pick a tool, never put in a tool description.
 - Health guardrails: no diagnosis or treatment advice in tool descriptions,

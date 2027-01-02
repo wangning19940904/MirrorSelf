@@ -1,5 +1,5 @@
-// MirrorSelf web console. Reads the home through the /v1 REST API with the
-// API token; every read lands in the audit log like any other client's.
+// MirrorSelf web console. Reads the home through the /v1 REST API with a
+// signed-in session or the API token; every read lands in the audit log like any other client's.
 //
 // Everything from the API is inserted as text (h() never parses HTML): titles,
 // file text and merchant names come from imported files and are data.
@@ -61,6 +61,8 @@ const tokenStore = {
 };
 
 let token = null;
+/** A session of somebody signed in with Google, as opposed to the API token. */
+const isSession = (t) => Boolean(t) && t.startsWith('mss_');
 
 class Unauthorized extends Error {}
 
@@ -77,7 +79,7 @@ async function api(path, opts = {}) {
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   }).catch(() => { throw new Error(UNREACHABLE); });
   if (res.status === 401) {
-    signOut('The token was not accepted. Sign in again.');
+    signOut(isSession(token) ? 'Your session has ended. Sign in again.' : 'The token was not accepted. Sign in again.');
     throw new Unauthorized('unauthorized');
   }
   const data = await res.json().catch(() => ({}));
@@ -869,6 +871,37 @@ views.audit = async () => {
   ];
 };
 
+const CLIENT_NAMES = { web: 'Browser', ios: 'iPhone or iPad', macos: 'Mac app', android: 'Android' };
+
+views.account = async () => {
+  const [me, all] = await Promise.all([api('auth/session'), api('auth/sessions')]);
+  const end = async (s, button) => {
+    button.disabled = true;
+    try {
+      await api(`auth/sessions/${encodeURIComponent(s.session_id)}`, { method: 'DELETE' });
+    } catch (e) {
+      if (e instanceof Unauthorized) return;
+      alert(`Could not end the session: ${e.message}`);
+    }
+    route();
+  };
+  return [
+    pageHead('Account', me.method === 'google'
+      ? `Signed in as ${me.email}. This session ends ${fmtStamp(me.expires_at)} if it is not used.`
+      : 'Signed in with the API token, which does not expire. To end its use everywhere, replace api.token and restart MirrorSelf.'),
+    h('section', { class: 'panel' },
+      h('h2', { text: 'Signed-in devices' }),
+      all.sessions.length ? table([
+        { title: 'Device', value: (r) => [r.device, r.current ? h('span', { class: 'pill good', text: 'This one' }) : null] },
+        { title: 'With', value: (r) => h('span', { class: 'muted', text: CLIENT_NAMES[r.client] || r.client }) },
+        { title: 'Account', value: (r) => r.email },
+        { title: 'Signed in', class: 'nowrap', value: (r) => fmtStamp(r.created_at) },
+        { title: 'Last used', class: 'nowrap', value: (r) => fmtStamp(r.last_used_at) },
+        { title: '', value: (r) => (r.current ? null : h('button', { type: 'button', class: 'danger', text: 'End session', onclick: (e) => end(r, e.currentTarget) })) },
+      ], all.sessions) : h('p', { class: 'muted', text: 'Nobody is signed in with Google.' })),
+  ];
+};
+
 // ---------- routing ----------
 
 function go(view, params) {
@@ -910,7 +943,75 @@ function showSignIn(message) {
   $('#signin').hidden = false;
   $('#signin-error').textContent = message || '';
   $('#token').value = '';
-  $('#token').focus();
+  offerMethods();
+}
+
+/** Shows Google when this home has it, and the API token as the other way. */
+async function offerMethods() {
+  const res = await fetch('/v1/auth/config').catch(() => null);
+  const methods = res && res.ok ? (await res.json().catch(() => ({}))).methods || [] : [];
+  const google = methods.includes('google');
+  $('#google').hidden = !google;
+  $('#token-way').open = !google;
+  $('#token-way summary').hidden = !google;
+  (google ? $('#google') : $('#token')).focus();
+}
+
+// ---------- Google ----------
+//
+// The home talks to Google. This page makes a secret (the verifier), leaves
+// with its hash, and comes back to #/signed-in with a code that only the
+// verifier turns into a session (docs/google-sign-in.md).
+
+const ATTEMPT_KEY = 'mirrorself.signin';
+const SIGN_IN_ERRORS = {
+  cancelled: 'You cancelled the sign-in at Google.',
+  not_allowed: 'This Google account may not sign in to this home. Its owner decides who may, in allowed_emails.',
+  google_failed: 'Google did not confirm the sign-in. The home’s log says why.',
+};
+
+const base64url = (bytes) => btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const randomText = (n) => base64url(crypto.getRandomValues(new Uint8Array(n)));
+
+function thisBrowser() {
+  const ua = navigator.userAgent;
+  const browser = /Edg\//.test(ua) ? 'Edge' : /Firefox\//.test(ua) ? 'Firefox' : /Chrome\//.test(ua) ? 'Chrome' : /Safari\//.test(ua) ? 'Safari' : 'Browser';
+  const system = /iPhone/.test(ua) ? 'iPhone' : /iPad/.test(ua) ? 'iPad' : /Android/.test(ua) ? 'Android' : /Mac OS X/.test(ua) ? 'Mac' : /Windows/.test(ua) ? 'Windows' : /Linux/.test(ua) ? 'Linux' : '';
+  return system ? `${browser} on ${system}` : browser;
+}
+
+async function leaveForGoogle() {
+  const attempt = { verifier: randomText(32), state: randomText(16), remember: $('#remember').checked };
+  try {
+    const hash = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(attempt.verifier));
+    sessionStorage.setItem(ATTEMPT_KEY, JSON.stringify(attempt));
+    const q = new URLSearchParams({ client: 'web', challenge: base64url(new Uint8Array(hash)), state: attempt.state, device: thisBrowser() });
+    location.assign(`/auth/google/start?${q}`);
+  } catch {
+    $('#signin-error').textContent = 'This browser cannot sign in with Google here: it needs HTTPS or this computer’s own address, and session storage.';
+  }
+}
+
+/** Back from Google: trades the code for a session. */
+async function comeBack(params) {
+  let attempt = null;
+  try { attempt = JSON.parse(sessionStorage.getItem(ATTEMPT_KEY)); sessionStorage.removeItem(ATTEMPT_KEY); } catch { /* none */ }
+  // The code leaves the address bar and the history whatever happens next.
+  history.replaceState(null, '', '/');
+  const expired = 'This sign-in has expired. Start again.';
+  if (!attempt || !params.get('state') || params.get('state') !== attempt.state) return expired;
+  $('#remember').checked = attempt.remember;
+  if (params.get('error')) return SIGN_IN_ERRORS[params.get('error')] || expired;
+  const res = await fetch('/v1/auth/token', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ code: params.get('code'), verifier: attempt.verifier }),
+  }).catch(() => null);
+  if (!res) return UNREACHABLE;
+  if (!res.ok) return res.status === 400 ? expired : (await res.json().catch(() => ({}))).error || expired;
+  token = (await res.json()).token;
+  tokenStore.set(token, attempt.remember);
+  return null;
 }
 
 function signOut(message) {
@@ -921,6 +1022,18 @@ function signOut(message) {
   showSignIn(message);
 }
 
+/** The Sign out button: a session also ends at the home. */
+async function leave() {
+  let message;
+  if (isSession(token)) {
+    const res = await fetch('/v1/auth/sign-out', { method: 'POST', headers: { Authorization: `Bearer ${token}` } }).catch(() => null);
+    if (!res || (!res.ok && res.status !== 401)) {
+      message = 'Signed out of this browser, but the home could not be told. End the session from Account on another device.';
+    }
+  }
+  signOut(message);
+}
+
 async function enter() {
   $('#signin').hidden = true;
   $('#shell').hidden = false;
@@ -928,7 +1041,7 @@ async function enter() {
   await route();
 }
 
-document.addEventListener('DOMContentLoaded', () => {
+document.addEventListener('DOMContentLoaded', async () => {
   $('#signin-form').addEventListener('submit', async (e) => {
     e.preventDefault();
     const candidate = $('#token').value.trim();
@@ -945,8 +1058,11 @@ document.addEventListener('DOMContentLoaded', () => {
     tokenStore.set(candidate, $('#remember').checked);
     enter();
   });
-  $('#signout').addEventListener('click', () => signOut());
+  $('#google').addEventListener('click', leaveForGoogle);
+  $('#signout').addEventListener('click', leave);
   window.addEventListener('hashchange', () => { if (token) route(); });
-  token = tokenStore.get();
-  if (token) enter(); else showSignIn();
+  const back = /^#\/signed-in\?(.*)$/.exec(location.hash);
+  const problem = back ? await comeBack(new URLSearchParams(back[1])) : null;
+  if (!token && !problem) token = tokenStore.get();
+  if (token) enter(); else showSignIn(problem);
 });

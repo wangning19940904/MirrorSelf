@@ -77,6 +77,11 @@ h3 { font-size: 13px; margin: 0 0 6px; font-weight: 650; color: var(--muted); te
 .signin-card { width: 100%; max-width: 420px; background: var(--panel); border: 1px solid var(--line); border-radius: 14px; padding: 28px; }
 .signin-card p { color: var(--muted); margin: 6px 0; }
 .signin-card label { display: block; margin-top: 14px; font-weight: 600; }
+.signin-card details { margin-top: 10px; border-top: 1px solid var(--line); padding-top: 10px; }
+.signin-card summary { color: var(--muted); cursor: pointer; }
+.signin-card .google { display: flex; align-items: center; justify-content: center; gap: 10px; width: 100%; margin-top: 18px; padding: 10px 14px; background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
+.signin-card .google:hover { background: var(--bg); }
+.signin-card .button { display: block; text-align: center; margin-top: 18px; padding: 11px 14px; border-radius: 8px; background: var(--accent); color: #fff; font-weight: 600; }
 .signin-card input[type=password] { width: 100%; margin-top: 6px; }
 .signin-card .check { font-weight: 400; color: var(--muted); display: flex; gap: 6px; align-items: center; }
 .signin-card button[type=submit] { margin-top: 16px; width: 100%; }

@@ -15,6 +15,7 @@ the audit log, and it adds no new way in.
 | Files | Documents, notes and photos with the text and place read from them; adds files | `items?include_text=true`, `POST upload` |
 | Search | Full-text search | `search` |
 | Audit log | Who read what | `audit` |
+| Account | Who is signed in, and on which devices; ends their sessions | `auth/session`, `auth/sessions` |
 
 Health guardrails hold here too: flags and ranges are shown as printed on the
 report, never judged, and wording stays descriptive (values, baselines,
@@ -26,9 +27,11 @@ Served by `mirrorself serve` next to the REST API, at
 `http://127.0.0.1:12500/`. Keep that address on loopback (`serve` warns about
 any other); to reach it from elsewhere, see
 [public-access.md](public-access.md). The LAN upload listener does not serve the console. The page, `console.js` and
-`console.css` are static and contain no data. The script asks for the API
-token, keeps it in session storage (local storage only if "Remember on this
-browser" is ticked), and sends it as a bearer token.
+`console.css` are static and contain no data. The script signs in with
+Google, when [the home has it](google-sign-in.md), or asks for the API token.
+It keeps the session or the token in session storage (local storage only if
+"Stay signed in on this browser" is ticked), and sends it as a bearer token.
+*Sign out* also ends the session at the home.
 
 The content security policy allows scripts and styles from the page's own
 origin only, and the script inserts everything from the API as text: titles,
