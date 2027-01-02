@@ -1,9 +1,9 @@
 # Plan: Google sign-in and apps for Mac, iPhone and Android
 
 Status: all three parts are built and merged into one branch (2027-01-02). The
-iPhone and Android apps were tried against one home with a stand-in for Google;
-the Mac app's sign-in still has to go through a browser once. Not tried: the
-real Google, a home at an `https://` address, a real phone. This page is the
+iPhone, Mac and Android apps were tried against one home with a stand-in for
+Google: signing in, ending another device's session, signing out. Not tried:
+the real Google, a home at an `https://` address, a real phone. This page is the
 contract between the three workstreams that built it (server, Apple, Android).
 It replaces the line in `docs/extension-plan.md` that pauses the macOS app.
 
