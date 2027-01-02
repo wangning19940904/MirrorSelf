@@ -1,0 +1,77 @@
+# A schema pack with one kind of record: receipts, on paper, in an app or in a mail.
+#
+# `mirrorself schema add receipt` copies this file to <home>/schema/. From then
+# on it is yours: change it, and `mirrorself process` reads every record again
+# in the new format. The README ("Schema packs") describes every key.
+#
+# A receipt is a document, not a payment: its total is never added to the
+# spending MirrorSelf takes from payment exports (`v_transactions`), so paying
+# by Alipay and keeping the receipt does not count twice.
+
+name = "receipt"              # a-z, 0-9, '.', '_', '-'; unique among your packs
+version = "1.0.0"             # yours to bump when you change the pack
+description = "Receipts and invoices, with an exact total"
+
+[[collection]]
+id = "receipt"                # records are read as `v_c_receipt`; a-z, 0-9 and '_'
+display = "Receipt"
+display_zh = "小票"
+description = "Proof of one purchase: a till receipt, an order confirmation or an invoice."
+category = "finance"          # where it belongs on the timeline
+key = ["merchant", "paid_at", "total"]   # two records that agree on all of these are one purchase
+time = "paid_at"              # a date or datetime field: puts the record on the timeline
+title = "merchant"            # a text field: what the record is called
+
+[[collection.field]]
+id = "merchant"
+type = "text"
+display = "Merchant"
+display_zh = "商家"
+required = true               # a record without it is kept, and says that it is missing
+
+[[collection.field]]
+id = "paid_at"
+type = "datetime"             # `paid_at` is the local time, `paid_at_utc` the instant when it is known
+display = "Paid at"
+display_zh = "付款时间"
+
+[[collection.field]]
+id = "total"
+type = "money"                # columns total_minor (exact), total_currency, total_text and total
+display = "Total"
+display_zh = "合计"
+description = "What was paid in the end, after discounts and with tax."
+required = true
+currency = "CNY"              # for an amount that names no currency
+
+[[collection.field]]
+id = "tax"
+type = "money"
+display = "Tax included"
+display_zh = "税额"
+currency = "CNY"
+
+[[collection.field]]
+id = "items"
+type = "text"
+display = "Items"
+display_zh = "商品"
+description = "What was bought, one item per line."
+
+[[collection.field]]
+id = "payment_method"
+type = "text"
+display = "Payment method"
+display_zh = "支付方式"
+
+[[collection.field]]
+id = "order_number"
+type = "text"                 # digits that are a name, not an amount, are text
+display = "Order or invoice number"
+display_zh = "订单号"
+
+[[collection.field]]
+id = "refunded"
+type = "boolean"
+display = "Refunded"
+display_zh = "已退款"

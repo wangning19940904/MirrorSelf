@@ -1,7 +1,8 @@
-//! Schema packs: data files that teach the lab dictionary new analytes
-//! without a rebuild.
+//! Schema packs: data files that teach the lab dictionary new analytes, and
+//! the index new kinds of record, without a rebuild.
 //!
-//! A pack is a TOML file in `<home>/schema/`:
+//! A pack is a TOML file in `<home>/schema/`. It holds `[[analyte]]` entries,
+//! `[[collection]]` entries ([`crate::collections`]), or both:
 //!
 //! ```toml
 //! name = "hormones"
@@ -15,6 +16,20 @@
 //! unit = "nmol/L"                      # results are stored in this unit
 //! other_units = { "ng/dL" = 0.0347 }   # value × factor = value in `unit`
 //! plausible = [0.1, 150]               # optional, in `unit`
+//!
+//! [[collection]]
+//! id = "book"                          # records are read as `v_c_book`
+//! display = "Book"
+//! category = "culture"
+//! key = ["isbn"]                       # optional: what identifies a record
+//! time = "finished_on"                 # optional: when it happened
+//! title = "name"
+//!
+//! [[collection.field]]
+//! id = "name"
+//! type = "text"                        # integer, number, money, date, datetime, boolean
+//! display = "Title"
+//! required = true
 //! ```
 //!
 //! A pack is read as data and nothing else: it has no expressions, no
@@ -32,6 +47,7 @@ use anyhow::{Context, Result};
 use serde::Deserialize;
 
 use super::{loinc_is_valid, name_key, Analyte, PackInfo, LOCAL_PREFIX};
+use crate::collections::{Collection, CollectionEntry, MAX_COLLECTIONS};
 use crate::crypto::sha256_hex;
 use crate::error::invalid;
 
@@ -53,10 +69,11 @@ struct File {
     format: Option<u32>,
     name: String,
     version: String,
-    #[allow(dead_code)] // for people reading the file
     description: Option<String>,
     #[serde(default, rename = "analyte")]
     analytes: Vec<Entry>,
+    #[serde(default, rename = "collection")]
+    collections: Vec<CollectionEntry>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -78,12 +95,14 @@ struct Entry {
     specimen: Option<String>,
 }
 
-/// One parsed pack: its identity and its analytes, each valid on its own.
-/// Whether they fit the rest of the dictionary is decided when it is built.
+/// One parsed pack: its identity, its analytes and its collections, each
+/// valid on its own. Whether they fit the rest of the dictionary is decided
+/// when it is built.
 #[derive(Debug, Clone)]
 pub struct Pack {
     pub info: PackInfo,
     pub analytes: Vec<Analyte>,
+    pub collections: Vec<Collection>,
 }
 
 impl Pack {
@@ -111,8 +130,24 @@ impl Pack {
             let label = format!("analyte {} ({})", i + 1, entry.code.trim());
             analytes.push(entry.check(&name).map_err(|problem| fail(format!("{label}: {problem}")))?);
         }
-        let info = PackInfo { name, version, sha256: sha256_hex(bytes), file: file.to_string(), analytes: analytes.len() };
-        Ok(Pack { info, analytes })
+        if parsed.collections.len() > MAX_COLLECTIONS {
+            return Err(fail(format!("defines {} collections; at most {MAX_COLLECTIONS} are allowed", parsed.collections.len())));
+        }
+        let mut collections = Vec::with_capacity(parsed.collections.len());
+        for (i, entry) in parsed.collections.into_iter().enumerate() {
+            let label = format!("collection {} ({})", i + 1, entry.id);
+            collections.push(entry.check(&name).map_err(|problem| fail(format!("{label}: {problem}")))?);
+        }
+        let info = PackInfo {
+            name,
+            version,
+            sha256: sha256_hex(bytes),
+            file: file.to_string(),
+            description: parsed.description.map(|d| d.trim().to_string()).filter(|d| !d.is_empty()),
+            analytes: analytes.len(),
+            collections: collections.len(),
+        };
+        Ok(Pack { info, analytes, collections })
     }
 
     pub fn read(path: &Path) -> Result<Pack> {
@@ -139,6 +174,22 @@ pub fn read_dir(dir: &Path) -> Result<Vec<Pack>> {
     }
     paths.sort();
     paths.iter().map(|p| Pack::read(p)).collect()
+}
+
+/// Checks the text of a pack that is not in `dir` yet, as it would load there
+/// as `<pack name>.toml` (`info.file` of the result): on its own, and against
+/// the built-ins and the other packs. A file of that name counts as replaced.
+/// Writes nothing.
+pub fn check_candidate(dir: &Path, text: &str) -> Result<PackInfo> {
+    let mut candidate = Pack::parse("(proposed)", text.as_bytes())?;
+    candidate.info.file = format!("{}.toml", candidate.info.name);
+    let info = candidate.info.clone();
+    let target = dir.join(&info.file);
+    let mut packs = read_dir(dir)?;
+    packs.retain(|p| Path::new(&p.info.file) != target);
+    packs.push(candidate);
+    super::Dictionary::with_packs(packs)?;
+    Ok(info)
 }
 
 fn is_slug(s: &str, max: usize) -> bool {
@@ -272,7 +323,8 @@ mod tests {
         // stored as the pack writes it and read in the usual print variants.
         assert_eq!(a.factor("ng/mL"), Some(2.5));
         assert_eq!(d.normalize_unit("ZU / L"), Some("zu/L"));
-        assert_eq!(d.split_number_unit("41.5zu/L"), Some((41.5, "zu/L".into())));
+        let (number, unit) = d.split_number_unit("41.50zu/L").unwrap();
+        assert_eq!((number.value, number.text.as_str(), unit.as_str()), (41.5, "41.50", "zu/L"));
         assert_eq!(a.factor("zu/L"), Some(0.1));
         // The built-in dictionary is untouched.
         assert_eq!(Dictionary::builtin().normalize_unit("zu/L"), None);
@@ -379,11 +431,122 @@ mod tests {
         assert_eq!(e, "schema pack copy.toml: the pack name 'a' is already used by a.toml");
     }
 
+    const TRIP: &str = "id = \"trip\"\ndisplay = \"Trip\"\ndisplay_zh = \"旅行\"\ncategory = \"travel\"\nkey = [\"name\", \"day\"]\ntime = \"day\"\ntitle = \"name\"\n\
+        [[collection.field]]\nid = \"name\"\ntype = \"text\"\ndisplay = \"Name\"\nrequired = true\n\
+        [[collection.field]]\nid = \"day\"\ntype = \"date\"\ndisplay = \"Day\"\n\
+        [[collection.field]]\nid = \"cost\"\ntype = \"money\"\ndisplay = \"Cost\"\ndisplay_zh = \"花费\"\ncurrency = \"eur\"\n\
+        [[collection.field]]\nid = \"how\"\ntype = \"text\"\ndisplay = \"How\"\nchoices = [\"rail\", \"road\"]\n";
+
+    #[test]
+    fn a_pack_defines_collections_with_or_without_analytes() {
+        let d = pack(&format!("[[collection]]\n{TRIP}")).unwrap();
+        let c = d.collection("trip").unwrap();
+        assert_eq!((c.display.as_str(), c.display_zh.as_deref(), c.category.as_str(), c.pack.as_str()), ("Trip", Some("旅行"), "travel", "test"));
+        assert_eq!((c.key.join(" "), c.time.as_deref(), c.title.as_str()), ("name day".to_string(), Some("day"), "name"));
+        let fields: Vec<_> = c.fields.iter().map(|f| (f.id.as_str(), f.kind.as_str(), f.required, f.currency.as_deref(), f.choices.len())).collect();
+        assert_eq!(fields, [("name", "text", true, None, 0), ("day", "date", false, None, 0), ("cost", "money", false, Some("EUR"), 0), ("how", "text", false, None, 2)]);
+        assert_eq!(
+            c.view_sql(),
+            "CREATE VIEW v_c_trip AS\nSELECT\n  r.id AS record_id,\n  r.local_date,\n  \
+             CAST(json_extract(r.cells, '$.name') AS TEXT) AS name,\n  \
+             CAST(json_extract(r.cells, '$.day') AS TEXT) AS day,\n  \
+             CAST(json_extract(r.cells, '$.cost') AS REAL) AS cost,\n  \
+             CAST(json_extract(r.cells, '$.cost_minor') AS INTEGER) AS cost_minor,\n  \
+             CAST(json_extract(r.cells, '$.cost_text') AS TEXT) AS cost_text,\n  \
+             CAST(json_extract(r.cells, '$.cost_currency') AS TEXT) AS cost_currency,\n  \
+             CAST(json_extract(r.cells, '$.how') AS TEXT) AS how,\n  \
+             r.origin AS record_origin, r.problems AS record_problems, r.item_id, r.raw_id\n\
+             FROM records r WHERE r.collection = 'trip'"
+        );
+        assert_eq!((d.all_packs()[0].analytes, d.all_packs()[0].collections), (0, 1));
+
+        // Labs are extracted with the packs that add analytes and no others.
+        assert_eq!((d.packs().len(), d.signature()), (0, None));
+        let formats = d.collections_signature().unwrap();
+        assert!(formats.starts_with("formats.") && formats.len() == 20, "{formats}");
+        // Both kinds of entry in one pack; what it says about a collection
+        // is the same wherever it is written.
+        let both = pack(&format!("[[analyte]]\n{ZORVEX}\n\n[[collection]]\n{TRIP}")).unwrap();
+        assert_eq!((both.packs()[0].analytes, both.packs()[0].collections), (1, 1));
+        assert!(both.signature().unwrap().starts_with("packs."));
+        assert_eq!(both.collections_signature(), Some(formats.clone()));
+        let edited = pack(&format!("[[collection]]\n{}", TRIP.replace("\"road\"", "\"road\", \"sea\""))).unwrap();
+        assert_ne!(edited.collections_signature(), Some(formats));
+    }
+
+    #[test]
+    fn a_bad_collection_names_the_file_the_entry_and_the_field() {
+        let with = |from: &str, to: &str| {
+            assert!(TRIP.contains(from), "{from}");
+            error(pack(&format!("[[collection]]\n{}", TRIP.replacen(from, to, 1))))
+        };
+        assert_eq!(
+            with("id = \"trip\"", "id = \"Trip; DROP TABLE items\""),
+            "schema pack test.toml: collection 1 (Trip; DROP TABLE items): id 'Trip; DROP TABLE items' must be 1 to 40 of a-z, 0-9 and '_', starting with a letter"
+        );
+        for id in ["", "1trip", "my-trip", "trip\\\"", "旅行", &"a".repeat(41)] {
+            assert!(with("id = \"trip\"", &format!("id = \"{id}\"")).contains("must be 1 to 40 of a-z"), "{id}");
+        }
+        // Keys it does not know, in the collection and in a field.
+        assert!(with("key = ", "view = \"x\"\nkey = ").contains("unknown field `view`"));
+        assert!(with("required = true", "required = true\nsql = \"x\"").contains("unknown field `sql`"));
+        assert!(with("type = \"date\"", "type = \"blob\"").contains("unknown variant `blob`"));
+        // Names and descriptions.
+        assert!(with("display = \"Trip\"", "display = \" \"").ends_with("collection 1 (trip): display is empty"));
+        assert!(with("display = \"Trip\"", "display = \"Trip\\nto\"").ends_with("display contains a line break or another control character"));
+        assert!(with("display = \"Trip\"", &format!("display = \"{}\"", "长".repeat(81))).ends_with("display is longer than 80 characters"));
+        assert!(with("category", &format!("description = \"{}\"\ncategory", "x".repeat(301))).ends_with("description is longer than 300 characters"));
+        assert!(with("\"travel\"", "\"trips\"").contains("category 'trips' must be one of sleep, activity"));
+        // Key, time and title name fields of the right type.
+        assert!(with("[\"name\", \"day\"]", "[\"name\", \"date\"]").ends_with("key names 'date', which is not one of its fields"));
+        assert!(with("[\"name\", \"day\"]", "[\"name\", \"name\"]").ends_with("key names 'name' twice"));
+        assert!(with("[\"name\", \"day\"]", "[\"a\", \"b\", \"c\", \"d\", \"e\"]").ends_with("key names 5 fields; at most 4 are allowed"));
+        assert!(with("time = \"day\"", "time = \"name\"").ends_with("time names 'name', which is not a date or datetime field"));
+        assert!(with("time = \"day\"", "time = \"when_\"").ends_with("time names 'when_', which is not one of its fields"));
+        assert!(with("title = \"name\"", "title = \"cost\"").ends_with("title names 'cost', which is not a text field"));
+        assert!(with("title = \"name\"\n", "").contains("missing field `title`"));
+        // Fields.
+        assert_eq!(
+            with("id = \"how\"", "id = \"order\""),
+            "schema pack test.toml: collection 1 (trip): field 4 (order): 'order' is a word SQL reserves; choose another id, such as 'order_value'"
+        );
+        assert!(with("id = \"how\"", "id = \"current_date\"").contains("is a word SQL reserves"));
+        assert!(with("id = \"how\"", "id = \"How\"").contains("field 4 (How): id 'How' must be 1 to 40"));
+        assert!(with("id = \"how\"", "id = \"day\"").ends_with("field 4 (day): the id 'day' is used twice"));
+        assert!(with("id = \"how\"", "id = \"cost_minor\"").ends_with("field 4 (cost_minor): its column 'cost_minor' is already a column of field 'cost'"));
+        for id in ["record_id", "record_anything", "local_date", "item_id", "raw_id"] {
+            assert!(with("id = \"how\"", &format!("id = \"{id}\"")).ends_with(&format!("'{id}' is a column every collection has; choose another id")), "{id}");
+        }
+        assert!(with("\"eur\"", "\"euro\"").ends_with("field 3 (cost): currency 'euro' must be a three-letter code such as CNY"));
+        assert!(with("type = \"money\"", "type = \"number\"").ends_with("only a money field has a currency"));
+        assert!(with("type = \"date\"\n", "type = \"date\"\nchoices = [\"x\"]\n").ends_with("only a text field has choices"));
+        assert!(with("\"road\"", "\"rail\"").ends_with("the choice 'rail' is listed twice"));
+        assert!(with("\"road\"", "\"\"").ends_with("a choice is empty"));
+        let many: Vec<String> = (0..51).map(|i| format!("\"c{i}\"")).collect();
+        assert!(with("\"rail\", \"road\"", &many.join(", ")).ends_with("has 51 choices; at most 50 are allowed"));
+        assert!(error(pack("[[collection]]\nid = \"trip\"\ndisplay = \"Trip\"\ncategory = \"travel\"\ntitle = \"name\"\n")).contains("has no fields"));
+        let fields: String = (0..65).map(|i| format!("[[collection.field]]\nid = \"f{i}\"\ntype = \"text\"\ndisplay = \"F\"\n")).collect();
+        let e = error(pack(&format!("[[collection]]\nid = \"trip\"\ndisplay = \"Trip\"\ncategory = \"travel\"\ntitle = \"f0\"\n{fields}")));
+        assert!(e.ends_with("has 65 fields; at most 64 are allowed"), "{e}");
+        let kinds: String = (0..65).map(|i| format!("[[collection]]\n{}", TRIP.replace("\"trip\"", &format!("\"trip{i}\"")))).collect();
+        assert!(error(pack(&kinds)).ends_with("defines 65 collections; at most 64 are allowed"));
+    }
+
+    #[test]
+    fn two_packs_cannot_define_the_same_collection() {
+        let named = |name: &str, file: &str| Pack::parse(file, format!("name = \"{name}\"\nversion = \"1\"\n[[collection]]\n{TRIP}").as_bytes()).unwrap();
+        let e = error(Dictionary::with_packs(vec![named("b", "1.toml"), named("a", "2.toml")]));
+        assert_eq!(e, "schema pack 1.toml: collection 1 (trip): the collection 'trip' is already defined by pack 'a'");
+        let e = error(pack(&format!("[[collection]]\n{TRIP}[[collection]]\n{TRIP}")));
+        assert_eq!(e, "schema pack test.toml: collection 2 (trip): the collection 'trip' is already defined by an earlier entry of this pack");
+    }
+
     /// The pack shipped as an example loads as it is, next to the built-ins.
     #[test]
     fn the_example_pack_loads() {
         let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../examples/schema");
         let d = Dictionary::load(&dir).unwrap();
+        // The packs next to it that hold only collections add no analytes.
         assert_eq!(d.packs().iter().map(|p| (p.name.as_str(), p.analytes)).collect::<Vec<_>>(), [("specialist-tests", 9)]);
         let cortisol = d.match_name("皮质醇(COR)", false).unwrap().0;
         assert_eq!((cortisol.code.as_str(), cortisol.code_system()), ("2143-6", "loinc"));
@@ -392,6 +555,25 @@ mod tests {
         assert_eq!(d.resolve("14675-3").map(|a| a.code.as_str()), Some("2143-6"));
         assert!(d.by_code("5195-3").unwrap().qualitative);
         assert!(d.by_code("local:clinic-wellness-index").unwrap().unitless());
+    }
+
+    #[test]
+    fn a_candidate_is_checked_against_the_packs_it_would_join() {
+        let dir = tempfile::tempdir().unwrap();
+        let schema = dir.path().join("schema");
+        let text = |name: &str, body: &str| format!("name = \"{name}\"\nversion = \"1\"\n[[analyte]]\n{body}\n");
+        let info = check_candidate(&schema, &text("mine", ZORVEX)).unwrap();
+        assert_eq!((info.file.as_str(), info.analytes), ("mine.toml", 1));
+        assert!(!schema.exists(), "nothing is written");
+
+        std::fs::create_dir(&schema).unwrap();
+        std::fs::write(schema.join("mine.toml"), text("mine", ZORVEX)).unwrap();
+        // The same pack again replaces its own file; another one clashes with it.
+        check_candidate(&schema, &text("mine", ZORVEX)).unwrap();
+        let e = check_candidate(&schema, &text("yours", ZORVEX)).unwrap_err().to_string();
+        assert!(e.contains("code local:zorvex is already analyte local:zorvex"), "{e}");
+        let e = check_candidate(&schema, "name = \"x\"\nversion = \"1\"\nrun = \"rm\"\n").unwrap_err().to_string();
+        assert!(e.starts_with("schema pack (proposed): ") && e.contains("unknown field `run`"), "{e}");
     }
 
     #[test]

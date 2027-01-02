@@ -2,7 +2,10 @@
 //!
 //! The phone upload routes (`/upload`, `/v1/pair`, `/v1/upload`; see
 //! [`crate::upload`]) are served here too and, when `server.lan_addr` is set,
-//! alone on a second listener on the local network.
+//! alone on a second listener on the local network. The web console (`/`;
+//! see [`crate::console`]) is served on loopback only. Every request passes
+//! [`crate::front`] first, which is also how a home behind a tunnel or a
+//! reverse proxy is served (`server.public_url`).
 
 use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
@@ -15,14 +18,16 @@ use axum::response::{IntoResponse, Redirect, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use mirrorself_core::audit;
-use mirrorself_core::error::{conflict, invalid, user_error, UserError};
+use mirrorself_core::error::{conflict, denied, invalid, user_error, UserError};
 use mirrorself_core::ops::Edit;
 use mirrorself_core::query::ReviewQuery;
 use mirrorself_core::{App, Decision};
 use serde::Deserialize;
 use serde_json::{json, Value};
 
-use crate::tools;
+use crate::front::{self, client_id, Front, Refusals, Visitor};
+use crate::signin::{self, Caller, SignIn};
+use crate::{console, tools};
 use crate::upload::{self, SessionCheck, UploadSettings, UploadState, Uploads};
 
 pub(crate) const ACTOR: &str = "rest";
@@ -31,10 +36,13 @@ pub(crate) const CLIENT: &str = "bearer-token";
 const REFUSED_BODY_DRAIN: u64 = 1024 * 1024;
 
 #[derive(Clone)]
-struct AppState {
+pub(crate) struct AppState {
     app: Arc<Mutex<App>>,
     token: Arc<String>,
     uploads: Arc<Uploads>,
+    pub(crate) front: Arc<Front>,
+    refusals: Arc<Refusals>,
+    pub(crate) signin: Arc<SignIn>,
 }
 
 /// One opened home behind the REST API: the loopback router, the LAN upload
@@ -52,11 +60,16 @@ impl Hub {
 
     pub fn with_settings(app: App, settings: UploadSettings) -> Result<Self> {
         let token = app.api_token()?;
+        let front = Front::from_config(&app.config().server)?;
+        let signin = SignIn::new(&app)?;
         Ok(Self {
             state: AppState {
                 app: Arc::new(Mutex::new(app)),
                 token: Arc::new(token),
                 uploads: Arc::new(Uploads::new(settings)),
+                front: Arc::new(front),
+                refusals: Arc::new(Refusals::new()),
+                signin: Arc::new(signin),
             },
         })
     }
@@ -70,7 +83,8 @@ impl Hub {
         &self.state.uploads
     }
 
-    /// Everything: the read API (API token only) and the upload routes.
+    /// Everything: the read API (API token or a signed-in session), signing
+    /// in, the upload routes and the web console.
     pub fn router(&self) -> Router {
         let state = self.state.clone();
         Router::new()
@@ -93,10 +107,14 @@ impl Hub {
             .route("/v1/query/sql", post(sql))
             .route("/v1/audit", get(audit))
             .route("/v1/raw/{id}", get(raw))
+            .merge(signin::session_routes())
             .layer(middleware::from_fn_with_state(state.clone(), require_token))
             .route("/v1/health", get(|| async { Json(json!({ "ok": true })) }))
+            .merge(signin::open_routes())
             .with_state(state)
             .merge(upload::routes(self.upload_state(false)))
+            .merge(console::routes())
+            .layer(middleware::from_fn_with_state(self.state.front.clone(), front::guard))
     }
 
     /// The upload page, pairing and upload only, for `server.lan_addr`. The
@@ -105,6 +123,7 @@ impl Hub {
         Router::new()
             .route("/", get(|| async { Redirect::to("/upload") }))
             .merge(upload::routes(self.upload_state(true)))
+            .layer(middleware::from_fn_with_state(Arc::new(Front::default()), front::guard))
     }
 
     fn upload_state(&self, lan: bool) -> UploadState {
@@ -112,6 +131,7 @@ impl Hub {
             app: self.state.app.clone(),
             token: self.state.token.clone(),
             uploads: self.state.uploads.clone(),
+            signin: self.state.signin.clone(),
             lan,
         }
     }
@@ -133,7 +153,14 @@ pub async fn serve(app: App, addr: SocketAddr) -> Result<()> {
         ),
         None => None,
     };
+    let public_url = app.config().server.public_url.clone();
     if !addr.ip().is_loopback() {
+        if public_url.is_some() {
+            return Err(invalid(format!(
+                "server.public_url needs a loopback address to forward to, not {addr}: \
+                 anything that reaches {addr} directly would go around the proxy"
+            )));
+        }
         eprintln!("warning: binding {addr}; MirrorSelf should listen on loopback and be exposed only through a tunnel");
     }
     if let Some(lan) = lan_addr {
@@ -150,7 +177,9 @@ pub async fn serve(app: App, addr: SocketAddr) -> Result<()> {
         }
     }
     let mut settings = UploadSettings::from_config(&app.config().server);
-    settings.announce = true;
+    // Nobody can use a code where nothing pairs.
+    let pairs = settings.pairing || lan_addr.is_some();
+    settings.announce = pairs;
     let hub = Hub::with_settings(app, settings)?;
 
     let listener = bind(addr).await?;
@@ -159,14 +188,21 @@ pub async fn serve(app: App, addr: SocketAddr) -> Result<()> {
         None => None,
     };
     eprintln!("mirrorself REST API listening on http://{addr}/v1");
+    let with = if hub.state.signin.is_on() { "Google or the API token" } else { "the API token" };
+    eprintln!("web console:                  http://{addr}/  (sign in with {with})");
     eprintln!("upload page on this computer: http://{addr}/upload");
+    if let Some(url) = public_url {
+        eprintln!("from outside, by your proxy:  {url}");
+    }
     if let Some(lan) = lan_addr {
         eprintln!("upload page for your phone:   http://{}/upload", display_addr(lan));
     }
-    eprintln!(
-        "pairing code: {}  (enter it on the upload page; it works once, and a new one is printed after each use)",
-        hub.pairing_code()
-    );
+    if pairs {
+        eprintln!(
+            "pairing code: {}  (enter it on the upload page; it works once, and a new one is printed after each use)",
+            hub.pairing_code()
+        );
+    }
 
     let api = axum::serve(listener, hub.router().into_make_service_with_connect_info::<SocketAddr>())
         .with_graceful_shutdown(shutdown());
@@ -217,24 +253,67 @@ fn display_addr(addr: SocketAddr) -> String {
     }
 }
 
-async fn require_token(State(state): State<AppState>, req: Request, next: Next) -> Response {
-    let refusal = match upload::bearer(req.headers()) {
-        Some(t) if constant_time_eq(t.as_bytes(), state.token.as_bytes()) => return next.run(req).await,
+async fn require_token(State(state): State<AppState>, mut req: Request, next: Next) -> Response {
+    let visitor = req.extensions().get::<Visitor>().and_then(|v| v.0);
+    let presented = upload::bearer(req.headers()).map(str::to_string);
+    if let Some(t) = &presented {
+        if constant_time_eq(t.as_bytes(), state.token.as_bytes()) {
+            req.extensions_mut().insert(Caller::ApiToken);
+            return next.run(req).await;
+        }
+        if let Some(session) = state.signin.check(t).await {
+            let name = Caller::audit_id(&session);
+            req.extensions_mut().insert(Caller::Session(session));
+            return front::as_session(name, next.run(req)).await;
+        }
+    }
+    let refusal = match presented.as_deref() {
         Some(t) if matches!(state.uploads.check_session(t), SessionCheck::Valid(_)) => (
             StatusCode::FORBIDDEN,
             Json(json!({ "error": "this credential can only upload files" })),
         )
             .into_response(),
-        _ => (
-            StatusCode::UNAUTHORIZED,
-            [(header::WWW_AUTHENTICATE, "Bearer")],
-            Json(json!({ "error": "missing or invalid bearer token" })),
-        )
-            .into_response(),
+        presented => match refuse(&state, visitor, presented.is_some()).await {
+            Ok(()) => (
+                StatusCode::UNAUTHORIZED,
+                [(header::WWW_AUTHENTICATE, "Bearer")],
+                Json(json!({ "error": "missing or invalid bearer token", "code": "sign_in_required" })),
+            )
+                .into_response(),
+            Err(secs) => (
+                StatusCode::TOO_MANY_REQUESTS,
+                [(header::RETRY_AFTER, secs.to_string())],
+                Json(json!({ "error": format!("too many refused tokens; try again in {secs} s") })),
+            )
+                .into_response(),
+        },
     };
     // Let the client read the refusal instead of a connection reset.
     upload::drain(req.into_body(), REFUSED_BODY_DRAIN).await;
     refusal
+}
+
+/// Records a wrong token in the audit log. A request without one is somebody
+/// looking around, or a page before sign-in, and leaves no entry. `Err` is
+/// the wait in seconds when too many were refused lately.
+async fn refuse(state: &AppState, visitor: Option<IpAddr>, presented: bool) -> std::result::Result<(), u64> {
+    if !presented {
+        return Ok(());
+    }
+    state.refusals.add(visitor)?;
+    let client = match visitor {
+        Some(ip) => format!("unknown-token@{ip}"),
+        None => "unknown-token".to_string(),
+    };
+    let written = blocking(state, move |app| {
+        let entry = audit::Entry { actor: ACTOR, client_id: &client, action: "sign_in", scope: "api", request: &json!({}) };
+        audit::record(app.conn(), &entry, &Err(denied("wrong token")))
+    })
+    .await;
+    if let Err(e) = written {
+        eprintln!("warning: could not write the audit log: {e:#}");
+    }
+    Ok(())
 }
 
 pub(crate) fn constant_time_eq(a: &[u8], b: &[u8]) -> bool {
@@ -253,7 +332,7 @@ fn error_response(err: anyhow::Error) -> Response {
 }
 
 /// Runs `f` on a blocking thread with the app locked.
-async fn blocking<T, F>(state: &AppState, f: F) -> Result<T>
+pub(crate) async fn blocking<T, F>(state: &AppState, f: F) -> Result<T>
 where
     T: Send + 'static,
     F: FnOnce(&App) -> Result<T> + Send + 'static,
@@ -268,7 +347,8 @@ where
 }
 
 async fn tool(state: &AppState, name: &'static str, args: Value) -> Response {
-    match blocking(state, move |app| tools::call(app, ACTOR, CLIENT, name, &args)).await {
+    let client = client_id(CLIENT);
+    match blocking(state, move |app| tools::call(app, ACTOR, &client, name, &args)).await {
         Ok(v) => Json(v).into_response(),
         Err(e) => error_response(e),
     }
@@ -423,13 +503,14 @@ async fn labs_compare(State(s): State<AppState>, Query(p): Query<CompareLabParam
 }
 
 /// Runs `f` and records it in the audit log like a tool call.
-async fn audited<F>(s: &AppState, action: &'static str, scope: &'static str, request: Value, f: F) -> Response
+pub(crate) async fn audited<F>(s: &AppState, action: &'static str, scope: &'static str, request: Value, f: F) -> Response
 where
     F: FnOnce(&App) -> Result<Value> + Send + 'static,
 {
+    let client = client_id(CLIENT);
     let result = blocking(s, move |app| {
         let result = f(app);
-        let entry = audit::Entry { actor: ACTOR, client_id: CLIENT, action, scope, request: &request };
+        let entry = audit::Entry { actor: ACTOR, client_id: &client, action, scope, request: &request };
         audit::record(app.conn(), &entry, &result)?;
         result
     })
@@ -502,10 +583,11 @@ async fn sql(State(s): State<AppState>, Json(body): Json<SqlBody>) -> Response {
 }
 
 async fn entities(State(s): State<AppState>, Query(p): Query<EntityParams>) -> Response {
+    let client = client_id(CLIENT);
     let result = blocking(&s, move |app| {
         let result = app.query().entities(p.q.as_deref());
         let request = json!({ "q": p.q });
-        let entry = audit::Entry { actor: ACTOR, client_id: CLIENT, action: "list_entities", scope: "health:read", request: &request };
+        let entry = audit::Entry { actor: ACTOR, client_id: &client, action: "list_entities", scope: "health:read", request: &request };
         audit::record(app.conn(), &entry, &result)?;
         result
     })
@@ -532,10 +614,11 @@ async fn audit(State(s): State<AppState>, Query(p): Query<AuditParams>) -> Respo
 
 /// The original file, decrypted from the vault.
 async fn raw(State(s): State<AppState>, Path(id): Path<String>) -> Response {
+    let client = client_id(CLIENT);
     let result = blocking(&s, move |app| {
         let result = app.raw_original(&id);
         let request = json!({ "id": id });
-        let entry = audit::Entry { actor: ACTOR, client_id: CLIENT, action: "get_raw", scope: "health:raw", request: &request };
+        let entry = audit::Entry { actor: ACTOR, client_id: &client, action: "get_raw", scope: "health:raw", request: &request };
         let outcome = result.as_ref().map(|_| json!({})).map_err(|e| anyhow::anyhow!("{e:#}"));
         audit::record(app.conn(), &entry, &outcome)?;
         result

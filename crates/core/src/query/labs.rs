@@ -5,7 +5,7 @@
 //! page it was read from. Document text is untrusted input and only leaves
 //! here inside a delimited field.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use anyhow::Result;
 use rusqlite::{params, OptionalExtension, Row};
@@ -60,7 +60,7 @@ fn page_link(raw_id: &str, document_id: Option<&str>, page: Option<i64>, bbox: O
 /// Columns read by [`lab_json`], in order.
 const LAB_COLUMNS: &str = "id, code, code_system, display, display_zh, analyte_name, value_num, value_text, unit,
     value_canonical, unit_canonical, ref_low, ref_high, ref_text, flag, vs_printed_range, observed_at, local_date,
-    document_id, raw_id, page, bbox, confidence, status, verified, edited, provider, report_date, panel";
+    document_id, raw_id, page, bbox, confidence, status, verified, edited, provider, report_date, panel, value_as_printed";
 
 fn lab_json(r: &Row<'_>) -> rusqlite::Result<Value> {
     let id: String = r.get(0)?;
@@ -77,6 +77,7 @@ fn lab_json(r: &Row<'_>) -> rusqlite::Result<Value> {
         "panel_as_printed": r.get::<_, Option<String>>(28)?,
         "value": r.get::<_, Option<f64>>(6)?,
         "value_text": r.get::<_, Option<String>>(7)?,
+        "value_as_printed": r.get::<_, Option<String>>(29)?,
         "unit": r.get::<_, Option<String>>(8)?,
         "value_canonical": r.get::<_, Option<f64>>(9)?,
         "unit_canonical": r.get::<_, Option<String>>(10)?,
@@ -183,10 +184,14 @@ impl QueryService<'_> {
                     if r["verified"] == true {
                         p["verified"] = json!(true);
                     }
+                    if p["value_as_printed"].is_null() {
+                        p["value_as_printed"] = r["value_as_printed"].clone();
+                    }
                     continue;
                 }
                 points.push(json!({
-                    "date": r["local_date"], "value": r["value"], "value_text": r["value_text"], "unit": r["unit"],
+                    "date": r["local_date"], "value": r["value"], "value_text": r["value_text"],
+                    "value_as_printed": r["value_as_printed"], "unit": r["unit"],
                     "value_canonical": r["value_canonical"],
                     "ref_low": r["ref_low"], "ref_high": r["ref_high"], "ref_text_as_printed": r["ref_text_as_printed"],
                     "flag_as_printed": r["flag_as_printed"], "vs_printed_range": r["vs_printed_range"],
@@ -196,8 +201,8 @@ impl QueryService<'_> {
             }
             let first = &points[0];
             let display = self.dict.by_code(&code).map(|a| (a.display.as_str(), a.display_zh.as_deref(), a.unit.as_str()));
-            let mut units: Vec<&Value> = points.iter().map(|p| &p["unit"]).collect();
-            units.dedup();
+            // A result without a unit (a word, a ratio) does not disagree with one that has it.
+            let units: BTreeSet<&str> = points.iter().filter_map(|p| p["unit"].as_str()).filter(|u| !u.is_empty()).collect();
             let canonical: Vec<(&Value, f64)> = points
                 .iter()
                 .filter_map(|p| p["value_canonical"].as_f64().map(|v| (&p["date"], v)))
@@ -344,7 +349,8 @@ impl QueryService<'_> {
 
 const REVIEW_SELECT: &str = "SELECT o.id, o.code_system, o.code, c.display, o.label, o.value_num, o.value_text, o.unit,
         o.ref_low, o.ref_high, o.ref_text, o.flag, o.local_date, o.document_id, o.raw_id, o.page, o.bbox,
-        o.confidence, o.status, o.review, o.extracted, d.provider_name, d.issued_at, o.panel
+        o.confidence, o.status, o.review, o.extracted, d.provider_name, d.issued_at, o.panel,
+        o.value_as_printed
  FROM observations o
  LEFT JOIN codes c ON c.code = o.code
  LEFT JOIN documents d ON d.id = o.document_id";
@@ -367,6 +373,7 @@ fn review_json(r: &Row<'_>) -> rusqlite::Result<Value> {
         "panel_as_printed": r.get::<_, Option<String>>(23)?,
         "value": r.get::<_, Option<f64>>(5)?,
         "value_text": r.get::<_, Option<String>>(6)?,
+        "value_as_printed": r.get::<_, Option<String>>(24)?,
         "unit": r.get::<_, Option<String>>(7)?,
         "ref_low": r.get::<_, Option<f64>>(8)?,
         "ref_high": r.get::<_, Option<f64>>(9)?,

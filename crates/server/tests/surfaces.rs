@@ -39,9 +39,17 @@ fn mcp_lifecycle_tools_resources_and_audit() {
 
     let tools = rpc(&app, &mut s, 2, "tools/list", json!({}));
     let tools = tools["result"]["tools"].as_array().unwrap();
-    assert_eq!(tools.len(), 12);
+    assert_eq!(tools.len(), 16);
     assert!(tools.iter().all(|t| t["inputSchema"]["type"] == "object"));
-    assert!(tools.iter().all(|t| t["annotations"]["readOnlyHint"] == true));
+    let proposing = ["propose_filing", "propose_format", "propose_source"];
+    for t in tools {
+        let expected = if proposing.contains(&t["name"].as_str().unwrap()) {
+            json!({ "readOnlyHint": false, "destructiveHint": false, "idempotentHint": true, "openWorldHint": false })
+        } else {
+            json!({ "readOnlyHint": true, "openWorldHint": false })
+        };
+        assert_eq!(t["annotations"], expected, "{}", t["name"]);
+    }
 
     let series = rpc(&app, &mut s, 3, "tools/call", json!({
         "name": "get_metric_series",
@@ -175,11 +183,13 @@ fn mcp_lab_tools_cite_pages_and_wrap_document_text() {
     assert_eq!(sc["count"], 1);
     let ldl = &sc["results"][0];
     assert_eq!((ldl["value"].as_f64(), ldl["flag_as_printed"].as_str()), (Some(3.6), Some("↑")));
+    assert_eq!(ldl["value_as_printed"], "3.60");
     assert_eq!(ldl["citations"][0]["page"], 1);
     let doc_id = ldl["source"]["document_id"].as_str().unwrap().to_string();
 
     let cmp = rpc(&app, &mut s, 2, "tools/call", json!({ "name": "compare_lab_results", "arguments": { "analyte": "13457-7" } }));
     assert_eq!(cmp["result"]["structuredContent"]["analytes"][0]["points"][0]["ref_text_as_printed"], "0-3.40");
+    assert_eq!(cmp["result"]["structuredContent"]["analytes"][0]["points"][0]["value_as_printed"], "3.60");
 
     let doc = rpc(&app, &mut s, 3, "tools/call", json!({ "name": "get_document", "arguments": { "id": doc_id, "include_text": true } }));
     let text = doc["result"]["structuredContent"]["text"]["content"].as_str().unwrap();
@@ -209,6 +219,13 @@ async fn rest_review_queue_confirm_edit_reject() {
     let (status, queue) = http(addr, get("/v1/review", Some(&token))).await;
     assert_eq!(status, 200, "{queue}");
     assert_eq!(queue["count"], 5);
+    // A printed trailing zero reaches the client; the number beside it is as before.
+    let (_, labs) = http(addr, get("/v1/labs?code=6690-2", Some(&token))).await;
+    assert_eq!((&labs["results"][0]["value"], &labs["results"][0]["value_as_printed"]), (&json!(5.4), &json!("5.40")));
+    let (_, all) = http(addr, get("/v1/review?all=true", Some(&token))).await;
+    let wbc = all["items"].as_array().unwrap().iter().find(|i| i["code"] == "6690-2").unwrap();
+    assert_eq!((&wbc["value"], &wbc["value_as_printed"]), (&json!(5.4), &json!("5.40")));
+    assert!(queue["items"].as_array().unwrap().iter().any(|i| i["value"] == 1480.0 && i["value_as_printed"] == "1480"));
     let id_of = |name: &str| -> String {
         queue["items"].as_array().unwrap().iter().find(|i| i["analyte_name_as_printed"] == name).unwrap()["id"]
             .as_str()
@@ -221,6 +238,7 @@ async fn rest_review_queue_confirm_edit_reject() {
     let edit = r#"{"action":"edit","value":148,"flag":""}"#;
     let (status, body) = http(addr, post(&format!("/v1/review/{}", id_of("血红蛋白(HGB)")), &token, edit)).await;
     assert_eq!((status, body["value"].as_f64(), body["decision"].as_str()), (200, Some(148.0), Some("edited")), "{body}");
+    assert_eq!(body.get("value_as_printed"), Some(&Value::Null), "the report printed 1480, not the corrected value");
     let reject = r#"{"action":"reject","reason":"wrong unit printed"}"#;
     let (status, body) = http(addr, post(&format!("/v1/review/{}", id_of("促甲状腺激素(TSH)")), &token, reject)).await;
     assert_eq!((status, body["status"].as_str()), (200, Some("rejected")), "{body}");
@@ -237,6 +255,7 @@ async fn rest_review_queue_confirm_edit_reject() {
     assert_eq!(queue["count"], 2);
     let (_, labs) = http(addr, get("/v1/labs?code=718-7", Some(&token))).await;
     assert_eq!((labs["results"][0]["value"].as_f64(), &labs["results"][0]["verified"]), (Some(148.0), &json!(true)));
+    assert_eq!(labs["results"][0].get("value_as_printed"), Some(&Value::Null));
     let (_, cmp) = http(addr, get("/v1/labs/compare?code=TC", Some(&token))).await;
     assert_eq!(cmp["analytes"][0]["points"][0]["value"], 4.95);
     let (status, docs) = http(addr, get("/v1/documents", Some(&token))).await;

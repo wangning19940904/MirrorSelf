@@ -1,0 +1,35 @@
+# A Cloudflare Tunnel of its own for MirrorSelf: outgoing connections only, so
+# no port is opened. docs/public-access.md has the whole setup.
+[Unit]
+Description=Cloudflare Tunnel for MirrorSelf
+After=network-online.target mirrorself.service
+Wants=network-online.target
+
+[Service]
+DynamicUser=yes
+LoadCredential=tunnel.json:/etc/mirrorself-tunnel/tunnel.json
+LoadCredential=config.yml:/etc/mirrorself-tunnel/config.yml
+ExecStart=/usr/local/bin/cloudflared tunnel --no-autoupdate --config ${CREDENTIALS_DIRECTORY}/config.yml run --credentials-file ${CREDENTIALS_DIRECTORY}/tunnel.json
+Restart=always
+RestartSec=5
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryHigh=96M
+MemoryMax=160M
+OOMScoreAdjust=500
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

@@ -4,7 +4,11 @@
 //! usage or input, 3 not initialized, 4 not found, 5 conflict (e.g. port in
 //! use), 6 denied.
 
+mod cmd_agent;
+mod cmd_auth;
 mod cmd_items;
+mod cmd_proposals;
+mod cmd_schema;
 mod cmd_sync;
 mod render;
 
@@ -147,8 +151,12 @@ enum Command {
     Sql { sql: String },
     /// Metric codes and how much data each has
     Codes,
-    /// Schema packs loaded from <home>/schema/*.toml and the lab analytes they add
-    Schema,
+    /// Schema packs loaded from <home>/schema/*.toml: the lab analytes and the
+    /// kinds of record they add, and presets to start from
+    Schema {
+        #[command(subcommand)]
+        cmd: Option<cmd_schema::SchemaCmd>,
+    },
     /// Recent agent and API access
     Audit {
         #[arg(long, default_value_t = 50)]
@@ -163,6 +171,15 @@ enum Command {
     /// Scheduled sync from MCP servers and command-line tools
     #[command(subcommand)]
     Sync(cmd_sync::SyncCmd),
+    /// Google sign-in, and who is signed in
+    #[command(subcommand)]
+    Auth(cmd_auth::AuthCmd),
+    /// For agents that run commands: the same tools as MCP
+    #[command(subcommand)]
+    Agent(cmd_agent::AgentCmd),
+    /// What agents propose to change: see it, approve it or turn it down
+    #[command(subcommand)]
+    Proposals(cmd_proposals::ProposalsCmd),
     /// MCP server
     #[command(subcommand)]
     Mcp(McpCmd),
@@ -239,7 +256,7 @@ enum RawCmd {
 
 #[derive(Subcommand)]
 enum McpCmd {
-    /// Serve MCP (read-only tools) to a local agent
+    /// Serve MCP to a local agent: tools that read, and that propose changes
     Serve {
         /// Speak MCP over stdin/stdout (the only transport in this build)
         #[arg(long)]
@@ -298,7 +315,7 @@ fn main() -> ExitCode {
     match run(cli) {
         Ok(()) => ExitCode::SUCCESS,
         Err(err) => {
-            eprintln!("error: {err:#}");
+            eprintln!("error: {}", render::plain_lines(&format!("{err:#}")));
             ExitCode::from(match user_error(&err) {
                 Some(UserError::Invalid(_)) => 2,
                 Some(UserError::NotInitialized(_)) => 3,
@@ -312,11 +329,12 @@ fn main() -> ExitCode {
 }
 
 fn run(cli: Cli) -> Result<()> {
+    let chosen_home = cli.home.clone();
     let home = Home::resolve(cli.home)?;
     let json_out = cli.json;
     let out = |v: Value, human: fn(&Value) -> String| {
         if json_out {
-            println!("{}", serde_json::to_string_pretty(&v).expect("JSON values serialize"));
+            println!("{}", render::json(&v));
         } else {
             print!("{}", human(&v));
         }
@@ -388,6 +406,7 @@ fn run(cli: Cli) -> Result<()> {
             let runtime = tokio::runtime::Builder::new_multi_thread().enable_all().build()?;
             runtime.block_on(mirrorself_server::rest::serve(app, addr))?;
         }
+        Command::Agent(cmd) => cmd_agent::run(home, chosen_home.as_deref(), cmd)?,
         command => {
             let app = App::open(home)?;
             run_with_app(&app, command, &out)?;
@@ -437,6 +456,8 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         }
         Command::Items(cmd) => cmd_items::run(app, cmd, out)?,
         Command::Sync(cmd) => cmd_sync::run(app, cmd, out)?,
+        Command::Auth(cmd) => cmd_auth::run(app, cmd, out)?,
+        Command::Proposals(cmd) => cmd_proposals::run(app, cmd, out)?,
         Command::Process { rebuild } => {
             let report = app.process(rebuild)?;
             out(serde_json::to_value(&report)?, render::process);
@@ -494,36 +515,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
         Command::Entity { name } => out(q.entity(&name)?, render::pretty),
         Command::Sql { sql } => out(q.run_sql(&sql)?, render::sql),
         Command::Codes => out(q.codes()?, render::codes),
-        Command::Schema => {
-            let dict = app.dictionary();
-            let packs: Vec<Value> = dict
-                .packs()
-                .iter()
-                .map(|p| {
-                    let analytes: Vec<Value> = dict
-                        .analytes()
-                        .iter()
-                        .filter(|a| a.pack.as_deref() == Some(p.name.as_str()))
-                        .map(|a| {
-                            json!({
-                                "code": a.code, "display": a.display, "display_zh": a.display_zh,
-                                "aliases": a.aliases, "unit": (!a.qualitative).then_some(&a.unit),
-                                "other_units": a.alt_units.iter().map(|(u, _)| u).collect::<Vec<_>>(),
-                                "qualitative": a.qualitative,
-                            })
-                        })
-                        .collect();
-                    json!({ "name": p.name, "version": p.version, "sha256": p.sha256, "file": p.file, "analytes": analytes })
-                })
-                .collect();
-            let v = json!({
-                "dir": app.home().schema_dir().display().to_string(),
-                "built_in_analytes": dict.analytes().iter().filter(|a| a.pack.is_none()).count(),
-                "signature": dict.signature(),
-                "packs": packs,
-            });
-            out(v, render::schema);
-        }
+        Command::Schema { cmd } => cmd_schema::run(app, cmd, out)?,
         Command::Audit { limit } => out(q.audit(Some(limit))?, render::audit),
         Command::Raw(RawCmd::List) => out(app.raw_list()?, render::raw_list),
         Command::Raw(RawCmd::Get { id, out: path }) => {
@@ -542,7 +534,7 @@ fn run_with_app(app: &App, command: Command, out: &dyn Fn(Value, fn(&Value) -> S
             }
             mirrorself_server::mcp::serve_stdio(app)?;
         }
-        Command::Init { .. } | Command::Dev(_) | Command::Serve { .. } => {
+        Command::Init { .. } | Command::Dev(_) | Command::Serve { .. } | Command::Agent(_) => {
             unreachable!("handled in run()")
         }
     }

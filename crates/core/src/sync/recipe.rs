@@ -1,20 +1,35 @@
-//! `[[sync]]` recipes: how they are written in `mirrorself.toml`, how they
-//! are checked, and how a window is rendered into a call.
+//! `[[sync]]` recipes: how they are written in `mirrorself.toml` and in
+//! `<home>/recipes/*.toml`, how they are checked, and how a window is
+//! rendered into a call.
 //!
 //! A recipe is checked when the config is parsed, so a bad recipe stops
 //! `mirrorself` with an error that names the recipe and the field.
 
 use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
 
-use anyhow::{bail, Result};
+use anyhow::{bail, Context, Result};
 use chrono::format::{Item, StrftimeItems};
 use chrono::{DateTime, FixedOffset, Utc};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use crate::collections::{check_id, currency_code};
+
 /// Raw kinds the generic tier parses.
 pub const KIND_MCP_RESPONSE: &str = "mcp_response";
 pub const KIND_CLI_RESPONSE: &str = "cli_response";
+
+/// Raw kinds that carry decisions or a model's answers. A response stored as
+/// one of them would count as the user's own decision, so no recipe may.
+const RESERVED_KINDS: &[&str] = &[
+    crate::enrich::review::KIND_REVIEW_DECISION,
+    crate::enrich::KIND_MODEL_OUTPUT,
+    crate::ops::KIND,
+    crate::collections::KIND_ITEM_FILING,
+    crate::proposals::KIND_PROPOSAL,
+    crate::proposals::KIND_DECISION,
+];
 
 /// Placeholders a recipe may use in its arguments.
 pub const PLACEHOLDERS: &[&str] = &["since", "until", "since_unix", "until_unix", "since_date", "until_date"];
@@ -25,7 +40,7 @@ pub const DEFAULT_MAX_BYTES: u64 = 16 * 1024 * 1024;
 /// Upper bound on `max_bytes`: responses are kept in memory.
 pub const MAX_MAX_BYTES: u64 = 256 * 1024 * 1024;
 
-/// One `[[sync]]` table in `mirrorself.toml`, as written.
+/// One `[[sync]]` table, as written.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RecipeDef {
@@ -142,11 +157,75 @@ pub struct ItemRules {
     /// The source's own last-modified time → `items.source_updated_at`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub updated_field: Option<String>,
+    /// The schema-pack collection each record is also kept in.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub collection: Option<String>,
+    /// Collection field → where its value is in the record.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub fields: BTreeMap<String, FieldSource>,
 }
 
 impl ItemRules {
     fn is_default(&self) -> bool {
         *self == Self::default()
+    }
+}
+
+/// Where a collection field's value comes from: a path into the record, or
+/// a table that says more.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+#[serde(untagged)]
+pub enum FieldSource {
+    Path(String),
+    Rule(FieldRule),
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct FieldRule {
+    /// Exactly one of `path` and `value`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub path: Option<String>,
+    /// The same value for every record, such as `"train"`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value: Option<Constant>,
+    /// For money: the currency of every amount.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency: Option<String>,
+    /// For money: where the currency is in the record.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub currency_path: Option<String>,
+    /// For money: the amount counts minor units (1280 is 12.80).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub minor_units: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(untagged, expecting = "expected text, a number, true or false")]
+pub enum Constant {
+    Boolean(bool),
+    Integer(i64),
+    Number(f64),
+    Text(String),
+}
+
+impl<'de> Deserialize<'de> for FieldSource {
+    fn deserialize<D: serde::Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Visitor;
+        // By hand, so that a mistake inside the table is named.
+        impl<'de> serde::de::Visitor<'de> for Visitor {
+            type Value = FieldSource;
+            fn expecting(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                f.write_str("a path such as \"price.value\", or a table with `path` or `value`")
+            }
+            fn visit_str<E: serde::de::Error>(self, path: &str) -> Result<FieldSource, E> {
+                Ok(FieldSource::Path(path.to_string()))
+            }
+            fn visit_map<A: serde::de::MapAccess<'de>>(self, map: A) -> Result<FieldSource, A::Error> {
+                FieldRule::deserialize(serde::de::value::MapAccessDeserializer::new(map)).map(FieldSource::Rule)
+            }
+        }
+        deserializer.deserialize_any(Visitor)
     }
 }
 
@@ -179,6 +258,53 @@ pub struct Recipe {
     pub max_bytes: u64,
     pub cursor_format: String,
     pub utc_offset: FixedOffset,
+    /// The file in `<home>/recipes/` it was read from; `None` for a recipe
+    /// in `mirrorself.toml`, the only ones `Config::save` writes back.
+    pub file: Option<PathBuf>,
+}
+
+/// A file in `<home>/recipes/`: `[[sync]]` tables and nothing else.
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RecipeFile {
+    #[serde(default)]
+    sync: Vec<Recipe>,
+}
+
+/// The recipes in the text of a recipe file.
+pub fn parse_file(text: &str) -> Result<Vec<Recipe>> {
+    Ok(toml::from_str::<RecipeFile>(text)?.sync)
+}
+
+/// The text of a recipe file that holds `recipe`.
+pub fn file_text(recipe: &Recipe) -> Result<String> {
+    Ok(toml::to_string_pretty(&RecipeFile { sync: vec![recipe.clone()] })?)
+}
+
+/// Every recipe in `dir`: its `*.toml` files in name order, not hidden ones
+/// and not those in subdirectories. A missing directory holds none.
+pub fn read_dir(dir: &Path) -> Result<Vec<Recipe>> {
+    let entries = match std::fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(e).with_context(|| format!("reading recipes in {}", dir.display())),
+    };
+    let mut paths = Vec::new();
+    for entry in entries {
+        let path = entry.with_context(|| format!("reading recipes in {}", dir.display()))?.path();
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        if name.ends_with(".toml") && !name.starts_with('.') && path.is_file() {
+            paths.push(path);
+        }
+    }
+    paths.sort();
+    let mut recipes = Vec::new();
+    for path in paths {
+        let text = std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
+        let found = parse_file(&text).with_context(|| format!("parsing {}", path.display()))?;
+        recipes.extend(found.into_iter().map(|r| Recipe { file: Some(path.clone()), ..r }));
+    }
+    Ok(recipes)
 }
 
 impl TryFrom<RecipeDef> for Recipe {
@@ -198,6 +324,11 @@ impl Recipe {
     pub fn from_def(def: RecipeDef) -> Result<Self> {
         let label = if def.name.is_empty() { "[[sync]]".to_string() } else { format!("sync recipe '{}'", def.name) };
         check(&def).map_err(|e| anyhow::anyhow!("{label}: {e}"))
+    }
+
+    /// Where the recipe is written, for messages.
+    pub fn place(&self) -> String {
+        self.file.as_ref().map_or_else(|| "mirrorself.toml".into(), |f| f.display().to_string())
     }
 
     /// The window a run at `now` covers, given the last successful cursor.
@@ -269,6 +400,9 @@ fn check(def: &RecipeDef) -> Result<Recipe> {
     check_ident("name", &def.name, true)?;
     check_ident("source", &def.source, false)?;
     check_ident("kind", &def.kind, false)?;
+    if RESERVED_KINDS.contains(&def.kind.as_str()) {
+        bail!("kind \"{}\" is reserved for what MirrorSelf itself records; use {KIND_MCP_RESPONSE}, {KIND_CLI_RESPONSE} or a source's own kind", def.kind);
+    }
     let adapter = match def.adapter.as_str() {
         "mcp" => AdapterKind::Mcp,
         "cli" => AdapterKind::Cli,
@@ -312,6 +446,9 @@ fn check(def: &RecipeDef) -> Result<Recipe> {
         None => FixedOffset::east_opt(0).expect("zero offset"),
     };
     check_items(&def.items)?;
+    if def.items.collection.is_some() && ![KIND_MCP_RESPONSE, KIND_CLI_RESPONSE].contains(&def.kind.as_str()) {
+        bail!("items.collection needs kind = \"{KIND_MCP_RESPONSE}\" or \"{KIND_CLI_RESPONSE}\"; other kinds have their own parser");
+    }
     if def.github.is_some() && def.source != "github" {
         bail!("[sync.github] only applies to recipes with source = \"github\"");
     }
@@ -326,6 +463,7 @@ fn check(def: &RecipeDef) -> Result<Recipe> {
         max_bytes,
         cursor_format,
         utc_offset,
+        file: None,
     })
 }
 
@@ -466,8 +604,55 @@ fn check_items(r: &ItemRules) -> Result<()> {
         ("items.updated_field", &r.updated_field),
     ] {
         if let Some(p) = v {
-            if p.split('.').any(str::is_empty) && !p.is_empty() {
-                bail!("{field} \"{p}\" is not a dot-separated path");
+            check_path(field, p)?;
+        }
+    }
+    check_fields(r)
+}
+
+fn check_path(field: &str, p: &str) -> Result<()> {
+    if p.split('.').any(str::is_empty) && !p.is_empty() {
+        bail!("{field} \"{p}\" is not a dot-separated path");
+    }
+    Ok(())
+}
+
+/// The collection part of the rules, as far as it can be checked without
+/// the schema packs; `collections::check_recipe` does the rest.
+fn check_fields(r: &ItemRules) -> Result<()> {
+    let id = |what: &str, v: &str| check_id(what, v).map_err(|e| anyhow::anyhow!(e));
+    let Some(collection) = &r.collection else {
+        if !r.fields.is_empty() {
+            bail!("items.fields needs items.collection, the collection the fields belong to");
+        }
+        return Ok(());
+    };
+    id("items.collection", collection)?;
+    if r.fields.is_empty() {
+        bail!("items.collection needs a [sync.items.fields] table that says where each field is in the response");
+    }
+    for (name, source) in &r.fields {
+        id("items.fields", name)?;
+        let label = format!("items.fields.{name}");
+        let rule = match source {
+            FieldSource::Path(p) => {
+                check_path(&label, p)?;
+                continue;
+            }
+            FieldSource::Rule(rule) => rule,
+        };
+        if rule.path.is_some() == rule.value.is_some() {
+            bail!("{label} needs exactly one of path and value");
+        }
+        if rule.currency.is_some() && rule.currency_path.is_some() {
+            bail!("{label} has both currency and currency_path; use one");
+        }
+        for p in [&rule.path, &rule.currency_path].into_iter().flatten() {
+            check_path(&label, p)?;
+        }
+        if let Some(c) = &rule.currency {
+            if currency_code(c).is_none() {
+                bail!("{label}: currency \"{c}\" must be a three-letter code such as CNY");
             }
         }
     }

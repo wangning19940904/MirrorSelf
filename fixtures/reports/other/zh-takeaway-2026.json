@@ -1,0 +1,140 @@
+{
+  "id": "zh-takeaway-2026",
+  "language": "zh",
+  "provider": "",
+  "title": "订单详情",
+  "header": [],
+  "columns": [],
+  "pages": [],
+  "outputs": [
+    "screenshot"
+  ],
+  "clock": "12:47",
+  "screen": [
+    {
+      "text": "订单已送达",
+      "x": 60,
+      "top": 180,
+      "size": 60,
+      "bold": true
+    },
+    {
+      "text": "感谢使用示例外卖，期待再次光临",
+      "x": 60,
+      "top": 272,
+      "size": 34
+    },
+    {
+      "text": "青柠小馆（测试路店）",
+      "x": 60,
+      "top": 420,
+      "size": 44,
+      "bold": true
+    },
+    {
+      "text": "宫保鸡丁饭",
+      "x": 60,
+      "top": 540,
+      "size": 40
+    },
+    {
+      "text": "x1",
+      "x": 700,
+      "top": 540,
+      "size": 40
+    },
+    {
+      "text": "¥28.00",
+      "x": 1000,
+      "top": 540,
+      "size": 40,
+      "right": true
+    },
+    {
+      "text": "Iced Americano",
+      "x": 60,
+      "top": 630,
+      "size": 40
+    },
+    {
+      "text": "x2",
+      "x": 700,
+      "top": 630,
+      "size": 40
+    },
+    {
+      "text": "¥25.00",
+      "x": 1000,
+      "top": 630,
+      "size": 40,
+      "right": true
+    },
+    {
+      "text": "配送费",
+      "x": 60,
+      "top": 720,
+      "size": 40
+    },
+    {
+      "text": "¥3.50",
+      "x": 1000,
+      "top": 720,
+      "size": 40,
+      "right": true
+    },
+    {
+      "text": "实付",
+      "x": 60,
+      "top": 830,
+      "size": 44,
+      "bold": true
+    },
+    {
+      "text": "¥56.50",
+      "x": 1000,
+      "top": 830,
+      "size": 44,
+      "right": true,
+      "bold": true
+    },
+    {
+      "text": "送达时间",
+      "x": 60,
+      "top": 1000,
+      "size": 36
+    },
+    {
+      "text": "2026-11-20 12:41",
+      "x": 1000,
+      "top": 1000,
+      "size": 36,
+      "right": true
+    },
+    {
+      "text": "收货地址",
+      "x": 60,
+      "top": 1080,
+      "size": 36
+    },
+    {
+      "text": "样例大厦 8 层",
+      "x": 1000,
+      "top": 1080,
+      "size": 36,
+      "right": true
+    },
+    {
+      "text": "订单号码",
+      "x": 60,
+      "top": 1160,
+      "size": 36
+    },
+    {
+      "text": "8000 0012 3456",
+      "x": 1000,
+      "top": 1160,
+      "size": 36,
+      "right": true
+    }
+  ]
+}

@@ -1,8 +1,8 @@
 //! Scheduled sync (workstream W3 in `docs/demo-plan.md`; reference in
 //! `docs/sync.md`).
 //!
-//! A recipe (`[[sync]]` in `mirrorself.toml`) names one MCP tool or one
-//! program, its arguments with window placeholders, and how often to run.
+//! A recipe (`[[sync]]` in `mirrorself.toml` or `<home>/recipes/*.toml`)
+//! names one MCP tool or one program, its arguments with window placeholders, and how often to run.
 //! `mirrorself sync run` fetches, stores each response as an immutable raw
 //! object (`mcp_response`, `cli_response` or a typed kind such as
 //! `feishu_calendar_events`), advances the recipe's cursor and runs the

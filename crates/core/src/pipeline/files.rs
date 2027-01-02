@@ -9,8 +9,9 @@
 //! - `files.review_decision` copies stored review decisions
 //!   (`review_decision`) into `ops_log`.
 //! - `files.review_apply` (after links) recomputes what `v_items` shows from
-//!   rule values, annotations and decisions; `files.index_items` (after the
-//!   search index) refreshes those items' search rows.
+//!   rule values, the text OCR read (`pipeline::report`), annotations and
+//!   decisions; `files.index_items` (after the search index) refreshes those
+//!   items' search rows.
 //!
 //! See `docs/model.md`.
 
@@ -49,7 +50,7 @@ pub static SOURCE: Source = Source {
         },
     ],
     post_link: &[GlobalStage {
-        processor: Processor { name: "files.review_apply", version: "1.0.0" },
+        processor: Processor { name: "files.review_apply", version: "1.1.0" },
         run: review::apply,
     }],
     post_index: &[GlobalStage {

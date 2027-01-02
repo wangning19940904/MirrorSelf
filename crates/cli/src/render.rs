@@ -2,19 +2,57 @@
 
 use std::fmt::Write;
 
+use mirrorself_core::text::is_invisible;
 use serde_json::Value;
 
 /// How a command hands back its result: the JSON value, plus the function
 /// that renders it for a terminal when `--json` is off.
 pub type Out<'a> = &'a dyn Fn(Value, fn(&Value) -> String);
 
-fn s(v: &Value) -> String {
+pub fn s(v: &Value) -> String {
     match v {
         Value::Null => "–".into(),
         Value::String(t) => t.clone(),
         Value::Number(n) => n.to_string(),
         other => other.to_string(),
     }
+}
+
+/// Text from outside, safe to print: characters that a terminal acts on,
+/// that reorder text or that do not show are written as `\u{…}`, line breaks
+/// included.
+pub fn plain(s: &str) -> String {
+    let mut out = String::with_capacity(s.len());
+    for c in s.chars() {
+        if c.is_control() || is_invisible(c) {
+            out.extend(c.escape_unicode());
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+/// [`plain`] for text of several lines, such as an error that quotes a file.
+pub fn plain_lines(s: &str) -> String {
+    s.split('\n').map(plain).collect::<Vec<_>>().join("\n")
+}
+
+/// JSON for `--json`, which people also read in a terminal. What `plain`
+/// escapes is written as `\uXXXX`, so a parser reads the same value.
+pub fn json(v: &Value) -> String {
+    let text = serde_json::to_string_pretty(v).expect("JSON values serialize");
+    let mut out = String::with_capacity(text.len());
+    for c in text.chars() {
+        if c != '\n' && (c.is_control() || is_invisible(c)) {
+            for unit in c.encode_utf16(&mut [0; 2]) {
+                let _ = write!(out, "\\u{unit:04x}");
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
 }
 
 pub fn pretty(v: &Value) -> String {
@@ -90,10 +128,22 @@ pub fn process(v: &Value) -> String {
             } else if o.get("recognised") == Some(&Value::Bool(true)) {
                 out.push_str(" recognised as a report by its content");
             }
+            out.push_str(&recipe_problems(&r["outputs"]));
         }
         out.push('\n');
     }
     let _ = writeln!(out, "Done in {} ms.", s(&v["elapsed_ms"]));
+    out
+}
+
+/// What is wrong with the recipes that fill collections, a line each.
+pub fn recipe_problems(outputs: &Value) -> String {
+    let mut out = String::new();
+    for r in outputs["recipes"].as_array().into_iter().flatten() {
+        for p in r["problems"].as_array().into_iter().flatten() {
+            let _ = write!(out, "\n    recipe {} → {}: {}", s(&r["recipe"]), s(&r["collection"]), s(p));
+        }
+    }
     out
 }
 
@@ -260,24 +310,6 @@ pub fn codes(v: &Value) -> String {
     out
 }
 
-pub fn schema(v: &Value) -> String {
-    let mut out = String::new();
-    let packs: Vec<&Value> = v["packs"].as_array().into_iter().flatten().collect();
-    let _ = writeln!(out, "{} built-in lab analytes; {} schema pack(s) in {}", s(&v["built_in_analytes"]), packs.len(), s(&v["dir"]));
-    for p in packs {
-        let analytes: Vec<&Value> = p["analytes"].as_array().into_iter().flatten().collect();
-        let _ = writeln!(out, "\n{} {}  ({} analytes, {})", s(&p["name"]), s(&p["version"]), analytes.len(), s(&p["file"]));
-        for a in analytes {
-            let unit = if a["qualitative"] == true { "qualitative".to_string() } else { s(&a["unit"]) };
-            let _ = writeln!(out, "  {:<28} {:<32} {:<14} {}", s(&a["code"]), s(&a["display"]), unit, s(&a["display_zh"]));
-        }
-    }
-    if v["packs"].as_array().is_some_and(Vec::is_empty) {
-        let _ = writeln!(out, "Put a pack there to add analytes (examples/schema/ has one to start from).");
-    }
-    out
-}
-
 pub fn audit(v: &Value) -> String {
     let mut out = String::new();
     for a in v["items"].as_array().into_iter().flatten() {
@@ -318,10 +350,14 @@ pub fn raw_list(v: &Value) -> String {
     out
 }
 
+/// A lab value as its report printed it (`4.20`), with its unit. One without
+/// printed text, such as a corrected value, is a plain number: `148`, which
+/// JSON would write as `148.0`.
 fn value_text(v: &Value) -> String {
-    let mut out = match (&v["value"], &v["value_text"]) {
-        (Value::Number(n), _) => n.to_string(),
-        (_, Value::String(t)) => t.clone(),
+    let mut out = match (&v["value_as_printed"], v["value"].as_f64(), &v["value_text"]) {
+        (Value::String(printed), ..) => printed.clone(),
+        (_, Some(n), _) => n.to_string(),
+        (_, _, Value::String(t)) => t.clone(),
         _ => "?".into(),
     };
     if let Some(u) = v["unit"].as_str() {
@@ -519,4 +555,49 @@ pub fn eval(v: &Value) -> String {
         s(&t["documents"])
     );
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn plain_text_cannot_move_hide_or_reorder_anything() {
+        // Erase the line, 8-bit CSI, carriage return, backspace, DEL.
+        assert_eq!(plain("rm\u{1b}[2K\u{9b}1A\rls\u{8}\u{7f}"), "rm\\u{1b}[2K\\u{9b}1A\\u{d}ls\\u{8}\\u{7f}");
+        // Right-to-left override, zero-width space, tag and filler letters.
+        assert_eq!(plain("a\u{202e}b\u{200b}c\u{e0041}\u{3164}"), "a\\u{202e}b\\u{200b}c\\u{e0041}\\u{3164}");
+        assert_eq!(plain("示例咖啡店 – café №1\u{3000}😀"), "示例咖啡店 – café №1\u{3000}😀");
+    }
+    #[test]
+    fn lab_values_print_as_the_report_does() {
+        let shown = |v: Value| value_text(&v);
+        assert_eq!(shown(serde_json::json!({ "value": 4.2, "value_as_printed": "4.20", "unit": "mmol/L" })), "4.20 mmol/L");
+        assert_eq!(shown(serde_json::json!({ "value": 134.0, "value_as_printed": "134", "unit": "g/L" })), "134 g/L");
+        assert_eq!(shown(serde_json::json!({ "value": 5.2, "value_as_printed": "5,20", "unit": null })), "5,20");
+        // Corrected by a person: a plain number, without digits nobody printed.
+        assert_eq!(shown(serde_json::json!({ "value": 148.0, "value_as_printed": null, "unit": "g/L" })), "148 g/L");
+        assert_eq!(shown(serde_json::json!({ "value": 1480.5, "value_as_printed": null })), "1480.5");
+        assert_eq!(shown(serde_json::json!({ "value": 1e-7 })), "0.0000001");
+        assert_eq!(shown(serde_json::json!({ "value": null, "value_text": "阴性", "value_as_printed": null })), "阴性");
+        assert_eq!(shown(serde_json::json!({ "value": null, "value_text": null })), "?");
+        // Every list goes through it.
+        let row = serde_json::json!({ "id": "lab_1", "value": 4.2, "value_as_printed": "4.20", "unit": "mmol/L" });
+        let lists = [
+            labs(&serde_json::json!({ "count": 1, "results": [row] })),
+            lab_comparison(&serde_json::json!({ "count": 1, "analytes": [{ "points": [row] }] })),
+            review_list(&serde_json::json!({ "count": 1, "items": [row] })),
+            review_done(&serde_json::json!({ "decision": "confirmed", "items": [row] })),
+        ];
+        assert!(lists.iter().all(|text| text.contains(" 4.20 mmol/L")), "{lists:#?}");
+    }
+
+    #[test]
+    fn json_output_hides_nothing_and_keeps_its_value() {
+        let v = serde_json::json!({ "a": "x\u{9b}2K\u{7f}\u{202e}\u{e0041}\n", "b": [1, "示例"] });
+        let text = json(&v);
+        assert!(text.contains(r#""x\u009b2K\u007f\u202e\udb40\udc41\n""#), "{text}");
+        assert!(text.contains("示例") && text.lines().count() == 7);
+        assert_eq!(serde_json::from_str::<Value>(&text).unwrap(), v);
+    }
 }

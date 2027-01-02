@@ -119,6 +119,10 @@ fn assert_matches_spec(app: &App, spec: &ReportSpec, file: &str, document: &str)
             (got, want) => assert_eq!(got, want, "{file} {}", row.name),
         }
         assert_eq!(r["value_text"].as_str(), t.value_text.as_deref(), "{file} {}", row.name);
+        // Digit for digit as drawn, unless a person had to correct the value.
+        if !(r["edited"] == true && r["value_as_printed"].is_null()) {
+            assert_eq!(r["value_as_printed"], row.printed_value(), "{file} {}", row.name);
+        }
         assert_eq!(r["unit"].as_str(), t.unit.as_deref(), "{file} {}", row.name);
         assert_eq!((r["ref_low"].as_f64(), r["ref_high"].as_f64()), (t.ref_low, t.ref_high), "{file} {}", row.name);
         assert_eq!(r["flag_as_printed"].as_str(), t.flag.as_deref(), "{file} {}", row.name);
@@ -169,7 +173,7 @@ fn m2_zh_report_pdf_extracts_every_value_exactly() {
         .unwrap()
         .collect::<Result<_, _>>()
         .unwrap();
-    for (p, v) in [("report.ocr", "1.1.0"), ("report.extract", "1.2.0"), ("link.rules", "1.1.0"), ("index.search", "1.1.0")] {
+    for (p, v) in [("report.ocr", "1.1.0"), ("report.extract", "1.3.0"), ("link.rules", "1.1.0"), ("index.search", "1.1.0")] {
         assert!(runs.contains(&(p.to_string(), v.to_string())), "{p}@{v} in {runs:?}");
     }
 }
@@ -365,6 +369,67 @@ fn m2_review_decisions_reach_100_percent_and_survive_a_deleted_index() {
     assert_eq!((tsh_after["value"].as_f64(), &tsh_after["status"]), (Some(2.15), &json!("confirmed")));
 }
 
+/// `4.20` is stored as the number 4.2; its text is kept beside it, for as
+/// long as the value is the one that was read.
+#[test]
+fn a_value_keeps_its_printed_digits_until_a_person_corrects_it() {
+    let (_dir, app) = new_app();
+    let doc = import(&app, "zh-clinic-2026.pdf", Lang::Zh);
+    let shown = |app: &App, code: &str| {
+        let results = labs(app);
+        let r = by_code(&results, &doc)[code];
+        (r["value"].as_f64().unwrap(), r["value_as_printed"].as_str().map(String::from))
+    };
+    let (alt, ibil, glb) = ("1742-6", "1971-1", "10834-0");
+    assert_eq!(shown(&app, alt), (27.4, Some("27.40".into())));
+    assert_eq!(shown(&app, ibil), (8.7, Some("8.70".into())));
+    assert_eq!(shown(&app, glb), (30.2, Some("30.20".into())));
+
+    // Everywhere a lab value is read: the view, the document, the comparison, the queue.
+    let sql = app.query().run_sql("SELECT value_as_printed FROM v_labs WHERE code = '1742-6'").unwrap();
+    assert_eq!(sql["rows"], json!([["27.40"]]));
+    let d = app.query().document(&doc, false).unwrap();
+    assert!(d["lab_results"].as_array().unwrap().iter().any(|r| r["code"] == alt && r["value_as_printed"] == "27.40"));
+    assert_eq!(app.query().lab_comparison(Some(alt)).unwrap()["analytes"][0]["points"][0]["value_as_printed"], "27.40");
+    let all = app.query().review_queue(&ReviewQuery { all: true, ..Default::default() }).unwrap();
+    let item = |code: &str| all["items"].as_array().unwrap().iter().find(|i| i["code"] == code).unwrap();
+    assert_eq!(item(alt)["value_as_printed"], "27.40");
+    let id = |code: &str| item(code)["id"].as_str().unwrap().to_string();
+    let edit = |app: &App, code: &str, e: Edit| app.review(&id(code), Decision::Edit(e), "test").unwrap();
+
+    // The console sends the value along when only the unit was wrong.
+    let same = edit(&app, ibil, Edit { value: Some(8.7), unit: Some("μmol/L".into()), ..Default::default() });
+    assert_eq!((same["value"].as_f64(), &same["value_as_printed"]), (Some(8.7), &json!("8.70")));
+    // A corrected value is the person's, not the report's.
+    let corrected = edit(&app, glb, Edit { value: Some(30.7), ..Default::default() });
+    assert_eq!((corrected["value"].as_f64(), &corrected["value_as_printed"]), (Some(30.7), &Value::Null));
+    assert_eq!(corrected["extracted"]["value_as_printed"], "30.20", "what was read is kept");
+    assert_eq!(shown(&app, glb), (30.7, None));
+    // Taking the correction back makes it the printed value again.
+    edit(&app, glb, Edit { value: Some(30.2), ..Default::default() });
+    assert_eq!(shown(&app, glb), (30.2, Some("30.20".into())));
+    let words = edit(&app, glb, Edit { value_text: Some("30.20".into()), value: Some(30.9), ..Default::default() });
+    assert_eq!((words["value"].as_f64(), &words["value_as_printed"]), (Some(30.9), &Value::Null));
+
+    let before = snapshot(&app);
+    app.process(true).unwrap();
+    assert_eq!(snapshot(&app), before);
+
+    // A home filed before values kept their text: none until the next
+    // `process`, which reads the stored OCR again and replays the decisions.
+    app.conn()
+        .execute_batch(
+            "UPDATE observations SET value_as_printed = NULL, extracted = json_remove(extracted, '$.value_as_printed');
+             UPDATE processor_runs SET version = '1.2.0' WHERE processor = 'report.extract';",
+        )
+        .unwrap();
+    assert_eq!(shown(&app, alt), (27.4, None));
+    let report = app.process(false).unwrap();
+    assert_eq!(report.runs.iter().filter(|r| r.processor == "report.extract").count(), 1);
+    assert!(!report.runs.iter().any(|r| r.processor == "report.ocr"), "OCR does not run again");
+    assert_eq!(snapshot(&app), before);
+}
+
 #[test]
 fn m2_checkup_comparison_uses_each_reports_own_range() {
     let (_dir, app) = new_app();
@@ -400,6 +465,8 @@ fn m2_checkup_comparison_uses_each_reports_own_range() {
     );
     // The 2024 PDF and the photo of its first page are one value from two sources.
     assert_eq!(points[1]["sources"].as_array().unwrap().len(), 2);
+    let printed: Vec<&str> = points.iter().map(|p| p["value_as_printed"].as_str().unwrap()).collect();
+    assert_eq!(printed, ["3.12", "3.60", "139"]);
     let change = &ldl["change_in_canonical_unit"];
     assert_eq!((change["first"].as_f64(), change["unit"].as_str()), (Some(3.12), Some("mmol/L")));
     assert!((change["last"].as_f64().unwrap() - 139.0 / 38.67).abs() < 1e-9);
@@ -539,8 +606,8 @@ fn m2_migration_keeps_v1_data_and_view_columns() {
     assert!(columns("v_labs").contains(&"page".to_string()));
     let v1_docs = ["id", "doc_type", "issued_at", "provider_id", "language", "pages", "raw_id"];
     assert_eq!(&columns("v_documents")[..v1_docs.len()], v1_docs);
-    // v8 appends; nothing before it moves.
-    assert_eq!(columns("v_labs").last().map(String::as_str), Some("panel"));
+    // v8 and v12 append; nothing before them moves.
+    assert!(columns("v_labs").ends_with(&["panel".to_string(), "value_as_printed".to_string()]));
     assert_eq!(columns("v_documents").last().map(String::as_str), Some("details"));
 }
 
@@ -872,14 +939,14 @@ fn an_upload_yields_the_same_values_as_a_declared_report() {
             .query()
             .run_sql(
                 "SELECT code, value_num, value_text, unit, ref_low, ref_high, flag, local_date, confidence, status,
-                        analyte_name, ref_text, value_canonical, unit_canonical, page, bbox, provider, report_date, panel
+                        analyte_name, ref_text, value_canonical, unit_canonical, page, bbox, provider, report_date, panel, value_as_printed
                  FROM v_labs ORDER BY local_date, page, bbox, code",
             )
             .unwrap();
         let waiting: Vec<String> = app
             .conn()
             .prepare(
-                "SELECT json_array(code, label, value_num, value_text, unit, local_date, page, bbox, review)
+                "SELECT json_array(code, label, value_num, value_text, value_as_printed, unit, local_date, page, bbox, review)
                  FROM observations WHERE status = 'pending' ORDER BY local_date, page, bbox, code",
             )
             .unwrap()
@@ -1040,6 +1107,36 @@ fn a_schema_pack_teaches_the_engine_new_analytes() {
     assert_eq!((row["value"].as_f64(), row["value_canonical"].as_f64(), row["unit_canonical"].as_str()), (Some(12.5), Some(31.25), Some("nmol/L")));
 }
 
+/// A pack that only defines collections says nothing about labs: adding,
+/// editing and removing it runs stages, and no report is extracted again.
+/// The report stays as it was read, and a rebuild gives the same.
+#[test]
+fn a_pack_of_collections_does_not_re_extract_labs() {
+    let (_dir, app) = new_app_with_pack();
+    let doc = import(&app, PACK_FILE, Lang::Zh);
+    let raw: String = app.conn().query_row("SELECT raw_id FROM documents WHERE id = ?1", [&doc], |r| r.get(0)).unwrap();
+    let (version, signature) = (extract_version(&app, &raw), app.dictionary().signature());
+    let before = snapshot(&app);
+    let details = app.query().document(&doc, false).unwrap()["details"].clone();
+    let path = app.home().schema_dir().join("book.toml");
+    let preset = mirrorself_core::labs::presets::find("book").unwrap().text;
+    for text in [Some(preset.to_string()), Some(preset.replace("id = \"pages\"", "id = \"page_count\"")), None] {
+        match &text {
+            Some(text) => std::fs::write(&path, text).unwrap(),
+            None => std::fs::remove_file(&path).unwrap(),
+        }
+        let report = app.process(false).unwrap();
+        assert!(report.errors().next().is_none());
+        assert!(report.runs.iter().all(|r| r.raw_id.is_none()), "{:?}", report.runs);
+        assert!(report.runs.iter().any(|r| r.processor == "collections.records"));
+        assert_eq!((extract_version(&app, &raw), app.dictionary().signature()), (version.clone(), signature.clone()));
+        assert_eq!(snapshot(&app), before);
+        app.process(true).unwrap();
+        assert_eq!(snapshot(&app), before);
+        assert_eq!(app.query().document(&doc, false).unwrap()["details"], details);
+    }
+}
+
 /// A pack also takes effect in a home that has no reports yet: its
 /// analytes are in the code list at once, and in search after the next
 /// `process`, which runs only the stages that read the dictionary's data.
@@ -1061,7 +1158,7 @@ fn a_schema_pack_in_a_home_without_reports() {
     assert!(!report.runs.is_empty() && report.runs.iter().all(|r| r.raw_id.is_none()), "nothing to extract, stages to refresh");
     let versions: BTreeMap<&str, &str> = report.runs.iter().map(|r| (r.processor.as_str(), r.version.as_str())).collect();
     let signature = app.dictionary().signature().unwrap();
-    assert_eq!(versions["report.index"], format!("1.0.0+{signature}"));
+    assert_eq!(versions["report.index"], format!("1.1.0+{signature}"));
     assert_eq!(versions["index.search"], "1.1.0", "a stage that reads no pack data keeps its plain version");
     assert_eq!(search(&app), 1);
     assert!(app.process(false).unwrap().runs.is_empty());
@@ -1375,6 +1472,8 @@ fn m2_eval_set_meets_the_acceptance_targets() {
         assert!(s.accuracy >= 95.0, "{set}: {s:?}");
         assert_eq!(s.accuracy_after_review, 100.0, "{set}: {detail:#?}");
         assert_eq!(s.unflagged_errors, 0, "{set}: {detail:#?}");
+        let digits: Vec<_> = scores.iter().filter(|d| !d.misprinted.is_empty()).map(|d| (&d.file, &d.misprinted)).collect();
+        assert!(digits.is_empty(), "{set}: right value, wrong digits: {digits:#?}");
         assert_eq!(s.dates_correct, s.documents, "{set}");
     }
     let (_, eval) = eval::run_dir(&fixtures("eval"), None, 0.9).unwrap();

@@ -7,7 +7,9 @@
 
 mod app;
 pub mod audit;
+pub mod auth;
 pub mod codes;
+pub mod collections;
 pub mod config;
 pub mod crypto;
 pub mod db;
@@ -20,12 +22,14 @@ pub mod labs;
 pub mod models;
 pub mod ops;
 pub mod pipeline;
+pub mod proposals;
 pub mod query;
 pub mod sources;
 pub mod storage;
 pub mod sync;
 pub mod synth;
 pub mod synth_report;
+pub mod text;
 pub mod time;
 pub mod vault;
 

@@ -5,8 +5,9 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result};
 use serde::{Deserialize, Serialize};
 
+use crate::auth::AuthConfig;
 use crate::enrich::ModelConfig;
-use crate::sync::Recipe;
+use crate::sync::{recipe, Recipe};
 
 /// Public HTTP origin of MirrorSelf's reserved port block (12500–12599 in
 /// the host's service registry). Loopback only; see AGENTS.md.
@@ -64,6 +65,13 @@ impl Home {
         self.root.join("schema")
     }
 
+    /// Where sync recipes live that are not in `mirrorself.toml`: `*.toml`
+    /// files of `[[sync]]` tables, among them the sources the user approved
+    /// (`proposals`). Optional; read with the config.
+    pub fn recipes_dir(&self) -> PathBuf {
+        self.root.join("recipes")
+    }
+
     pub fn is_initialized(&self) -> bool {
         self.config_path().exists() && self.key_path().exists()
     }
@@ -79,10 +87,14 @@ pub struct Config {
     pub pipeline: PipelineConfig,
     #[serde(default)]
     pub server: ServerConfig,
+    /// Who may sign in, and how (`[auth]`, docs/google-sign-in.md).
+    #[serde(default, skip_serializing_if = "AuthConfig::is_unset")]
+    pub auth: AuthConfig,
     /// Optional model for files that rules cannot read (`[model]`).
     #[serde(default, skip_serializing_if = "ModelConfig::is_unset")]
     pub model: ModelConfig,
-    /// Scheduled sync recipes (`[[sync]]`).
+    /// Scheduled sync recipes: the `[[sync]]` tables here, then those in
+    /// `<home>/recipes/` (`Recipe::file` tells them apart).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub sync: Vec<Recipe>,
     /// OCR and extraction for checkup reports (`[ocr]`).
@@ -168,6 +180,19 @@ pub struct ServerConfig {
     /// `addr`). Absent by default, which keeps the hub loopback-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_addr: Option<String>,
+    /// The `https://` address this home is reached at from outside, when a
+    /// tunnel or reverse proxy on this machine forwards to `addr`
+    /// (docs/public-access.md). Absent by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// The request header in which that proxy names the visitor's address
+    /// (`cf-connecting-ip` for Cloudflare), for the audit log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_ip_header: Option<String>,
+    /// Whether a phone can pair at `addr` with the code `serve` prints
+    /// (default). Off, phones sign in instead; `lan_addr` always pairs.
+    #[serde(default = "yes", skip_serializing_if = "is_true")]
+    pub pairing: bool,
     /// Largest file `POST /v1/upload` accepts, in bytes.
     #[serde(default = "default_upload_max_bytes")]
     pub upload_max_bytes: u64,
@@ -181,6 +206,9 @@ impl Default for ServerConfig {
         Self {
             addr: default_addr(),
             lan_addr: None,
+            public_url: None,
+            client_ip_header: None,
+            pairing: true,
             upload_max_bytes: default_upload_max_bytes(),
             upload_session_minutes: default_upload_session_minutes(),
         }
@@ -189,6 +217,14 @@ impl Default for ServerConfig {
 
 fn default_addr() -> String {
     DEFAULT_ADDR.to_string()
+}
+
+fn yes() -> bool {
+    true
+}
+
+fn is_true(b: &bool) -> bool {
+    *b
 }
 
 fn default_upload_max_bytes() -> u64 {
@@ -206,6 +242,7 @@ impl Config {
             storage: storage.into(),
             pipeline: PipelineConfig::default(),
             server: ServerConfig::default(),
+            auth: AuthConfig::default(),
             model: ModelConfig::default(),
             sync: Vec::new(),
             ocr: OcrConfig::default(),
@@ -217,11 +254,17 @@ impl Config {
         let path = home.config_path();
         let text =
             std::fs::read_to_string(&path).with_context(|| format!("reading {}", path.display()))?;
-        toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))
+        let mut config: Self = toml::from_str(&text).with_context(|| format!("parsing {}", path.display()))?;
+        config.sync.extend(recipe::read_dir(&home.recipes_dir())?);
+        Ok(config)
     }
 
+    /// Writes `mirrorself.toml`. Recipes from `<home>/recipes/` stay in
+    /// their own files.
     pub fn save(&self, home: &Home) -> Result<()> {
-        let text = toml::to_string_pretty(self)?;
+        let mut own = self.clone();
+        own.sync.retain(|r| r.file.is_none());
+        let text = toml::to_string_pretty(&own)?;
         std::fs::write(home.config_path(), text)?;
         Ok(())
     }

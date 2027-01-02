@@ -1,0 +1,62 @@
+# MirrorSelf on a server: REST API and web console on loopback only.
+# docs/public-access.md has the whole setup.
+[Unit]
+Description=MirrorSelf (REST API and web console on loopback)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+User=mirrorself
+Group=mirrorself
+Environment=MIRRORSELF_HOME=/var/lib/mirrorself/home
+# "Today" follows the server's clock. Set your own zone with
+# `systemctl edit mirrorself`: [Service] Environment=TZ=Asia/Shanghai
+ExecStart=/opt/mirrorself/bin/mirrorself serve
+Restart=on-failure
+RestartSec=5
+# `serve` finishes open requests and stops on Ctrl-C.
+KillSignal=SIGINT
+TimeoutStopSec=60
+
+StateDirectory=mirrorself
+StateDirectoryMode=0700
+UMask=0077
+
+# It answers the tunnel on this machine and calls nobody: even a bug could
+# not send the vault anywhere. Google sign-in needs one way out; open it with
+# a proxy, not by removing these lines: docs/google-sign-in.md.
+IPAddressDeny=any
+IPAddressAllow=localhost
+
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectClock=yes
+ProtectHostname=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectProc=invisible
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallFilter=~@privileged @resources
+
+# A guest on a small shared machine: under memory pressure it goes first.
+MemoryHigh=288M
+MemoryMax=384M
+OOMScoreAdjust=500
+CPUWeight=50
+TasksMax=64
+
+[Install]
+WantedBy=multi-user.target

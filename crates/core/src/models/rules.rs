@@ -23,7 +23,7 @@
 use chrono::NaiveDate;
 
 use super::{BlankRow, ImagingStudy, LabExtraction, LabResult, OcrDocument, OcrLine, OcrPage, ReportInfo};
-use crate::labs::{self, Analyte, Dictionary, NameMatch, RefRange};
+use crate::labs::{self, Analyte, Dictionary, NameMatch, PrintedNumber, RefRange};
 
 #[derive(Debug, Clone)]
 struct Cell {
@@ -516,10 +516,10 @@ fn merge_cells(row: Vec<Cell>, dict: &Dictionary) -> Vec<Cell> {
 #[derive(Debug, Clone)]
 enum Tok {
     Text,
-    Num(f64),
-    NumFlag(f64, String),
+    Num(PrintedNumber),
+    NumFlag(PrintedNumber, String),
     /// A value with its unit attached, and sometimes its flag: `0.875mmol/l↓`.
-    NumUnit(f64, String, Option<String>),
+    NumUnit(PrintedNumber, String, Option<String>),
     Flag(String),
     Unit,
     Range(RefRange),
@@ -530,32 +530,32 @@ enum Tok {
 /// A number with its flag attached: `3.60↑`, `↓98`, `5.9H`, `2.71(H)`. OCR
 /// often reads an attached `↑` as `个` or `T`; those count as `↑` (the
 /// flag-range check in validation catches a wrong guess).
-fn number_with_flag(t: &str) -> Option<(f64, String)> {
+fn number_with_flag(t: &str) -> Option<(PrintedNumber, String)> {
     let t = labs::fold(t);
     let t = t.trim();
     if let Some((head, tail)) = t.rsplit_once('(') {
         let inner = tail.strip_suffix(')').unwrap_or_default().trim();
         if labs::flag_direction(inner).is_some() {
-            return labs::parse_number(head.trim()).map(|v| (v, inner.to_string()));
+            return labs::printed_number(head).map(|n| (n, inner.to_string()));
         }
     }
     for (printed, flag) in [("个", "↑"), ("T", "↑")] {
         if let Some(rest) = t.strip_suffix(printed) {
-            if let Some(v) = labs::parse_number(rest.trim()) {
-                return Some((v, flag.to_string()));
+            if let Some(n) = labs::printed_number(rest) {
+                return Some((n, flag.to_string()));
             }
         }
     }
     for flag in ["↑↑", "↓↓", "↑", "↓", "*", "HH", "LL", "H", "L"] {
         if let Some(rest) = t.strip_suffix(flag) {
-            if let Some(v) = labs::parse_number(rest.trim()) {
-                return Some((v, flag.to_string()));
+            if let Some(n) = labs::printed_number(rest) {
+                return Some((n, flag.to_string()));
             }
         }
         if flag.chars().all(|c| !c.is_ascii_alphabetic()) {
             if let Some(rest) = t.strip_prefix(flag) {
-                if let Some(v) = labs::parse_number(rest.trim()) {
-                    return Some((v, flag.to_string()));
+                if let Some(n) = labs::printed_number(rest) {
+                    return Some((n, flag.to_string()));
                 }
             }
         }
@@ -564,15 +564,15 @@ fn number_with_flag(t: &str) -> Option<(f64, String)> {
 }
 
 /// `3.86mmol/l`, `0.875mmol/l↓`: value, unit as printed, attached flag.
-fn number_unit(t: &str, dict: &Dictionary) -> Option<(f64, String, Option<String>)> {
+fn number_unit(t: &str, dict: &Dictionary) -> Option<(PrintedNumber, String, Option<String>)> {
     let t = labs::fold(t);
     let t = t.trim();
     for flag in ["↑", "↓"] {
         if let Some(rest) = t.strip_suffix(flag) {
-            return dict.split_number_unit(rest).map(|(v, u)| (v, u, Some(flag.to_string())));
+            return dict.split_number_unit(rest).map(|(n, u)| (n, u, Some(flag.to_string())));
         }
     }
-    dict.split_number_unit(t).map(|(v, u)| (v, u, None))
+    dict.split_number_unit(t).map(|(n, u)| (n, u, None))
 }
 
 /// `-mmol/l`: the unit of a range the report left empty.
@@ -581,15 +581,15 @@ fn dash_unit(t: &str, dict: &Dictionary) -> bool {
 }
 
 /// `1.72-`: a number followed by the dash that stands for "no unit".
-fn dash_number(t: &str) -> Option<f64> {
-    labs::fold(t).trim().strip_suffix('-').and_then(labs::parse_number)
+fn dash_number(t: &str) -> Option<PrintedNumber> {
+    labs::fold(t).trim().strip_suffix('-').and_then(labs::printed_number)
 }
 
 /// Any printed form of a single value.
-fn numeric(t: &str, dict: &Dictionary) -> Option<f64> {
-    labs::parse_number(t)
-        .or_else(|| number_with_flag(t).map(|(v, _)| v))
-        .or_else(|| number_unit(t, dict).map(|(v, _, _)| v))
+fn numeric(t: &str, dict: &Dictionary) -> Option<PrintedNumber> {
+    labs::printed_number(t)
+        .or_else(|| number_with_flag(t).map(|(n, _)| n))
+        .or_else(|| number_unit(t, dict).map(|(n, _, _)| n))
         .or_else(|| dash_number(t))
 }
 
@@ -612,16 +612,16 @@ fn classify(text: &str, dict: &Dictionary) -> Tok {
         Tok::Qual
     } else if labs::is_flag(t) {
         Tok::Flag(labs::strip_parens(t).to_string())
-    } else if let Some(v) = labs::parse_number(t) {
-        Tok::Num(v)
-    } else if let Some((v, f)) = number_with_flag(t) {
-        Tok::NumFlag(v, f)
+    } else if let Some(n) = labs::printed_number(t) {
+        Tok::Num(n)
+    } else if let Some((n, f)) = number_with_flag(t) {
+        Tok::NumFlag(n, f)
     } else if dict.normalize_unit(t).is_some() || dash_unit(t, dict) {
         Tok::Unit
     } else if let Some(r) = labs::parse_range(t) {
         Tok::Range(r)
-    } else if let Some((v, u, f)) = number_unit(t, dict) {
-        Tok::NumUnit(v, u, f)
+    } else if let Some((n, u, f)) = number_unit(t, dict) {
+        Tok::NumUnit(n, u, f)
     } else if half_parenthesis(t) {
         Tok::Text
     } else if garbled_number(t) {
@@ -633,7 +633,7 @@ fn classify(text: &str, dict: &Dictionary) -> Tok {
 
 #[derive(Debug)]
 enum Value {
-    Num(f64),
+    Num(PrintedNumber),
     /// Qualitative (`阴性`) or censored (`<0.10`).
     Text(String),
     Unreadable(String),
@@ -809,15 +809,15 @@ fn parse_row<'a>(row: &'a [Cell], table: &Table, dict: &Dictionary) -> Row<'a> {
     let Some(tok) = toks.get(i) else { return Row::Other };
     let mut glued_unit = None;
     let (value, value_cell) = match tok {
-        Tok::Num(v) => (Value::Num(*v), Some(&row[i])),
-        Tok::NumFlag(v, f) => {
+        Tok::Num(n) => (Value::Num(n.clone()), Some(&row[i])),
+        Tok::NumFlag(n, f) => {
             flag = Some(f.clone());
-            (Value::Num(*v), Some(&row[i]))
+            (Value::Num(n.clone()), Some(&row[i]))
         }
-        Tok::NumUnit(v, u, f) => {
+        Tok::NumUnit(n, u, f) => {
             flag = f.clone().or(flag);
             glued_unit = Some(u.clone());
-            (Value::Num(*v), Some(&row[i]))
+            (Value::Num(n.clone()), Some(&row[i]))
         }
         Tok::Qual => (Value::Text(labs::fold(&row[i].text).trim().to_string()), Some(&row[i])),
         Tok::Range(r) if r.low.is_none() || r.high.is_none() => (Value::Text(r.text.clone()), Some(&row[i])),
@@ -890,15 +890,15 @@ fn parse_compared<'a>(row: &'a [Cell], toks: &[Tok], visits: &Visits) -> Row<'a>
     let mut glued_unit = None;
     let value = match tok {
         _ if placeholder(&cell.text) => return Row::Other,
-        Tok::Num(v) => Value::Num(*v),
-        Tok::NumFlag(v, f) => {
+        Tok::Num(n) => Value::Num(n.clone()),
+        Tok::NumFlag(n, f) => {
             flag = Some(f.clone());
-            Value::Num(*v)
+            Value::Num(n.clone())
         }
-        Tok::NumUnit(v, u, f) => {
+        Tok::NumUnit(n, u, f) => {
             flag = f.clone();
             glued_unit = Some(u.clone());
-            Value::Num(*v)
+            Value::Num(n.clone())
         }
         Tok::Qual => Value::Text(labs::fold(&cell.text).trim().to_string()),
         // `<1.50` with its range after it is a censored value; alone it
@@ -945,7 +945,7 @@ fn reference_first(toks: &[Tok], cells: &[Cell], table: &Table, dict: &Dictionar
 fn parse_reference_first<'a>(row: &'a [Cell], toks: &[Tok], name: String, start: usize) -> Row<'a> {
     let mut range: Option<(RefRange, &Cell)> = None;
     let mut censored: Option<(RefRange, &Cell)> = None;
-    let mut value: Option<(f64, &Cell)> = None;
+    let mut value: Option<(PrintedNumber, &Cell)> = None;
     let mut glued_unit = None;
     let mut flag = None;
     let mut garbled: Option<&Cell> = None;
@@ -956,18 +956,18 @@ fn parse_reference_first<'a>(row: &'a [Cell], toks: &[Tok], name: String, start:
         match tok {
             Tok::Range(r) if range.is_none() && value.is_none() => range = Some((r.clone(), cell)),
             Tok::Range(r) if value.is_none() && (r.low.is_none() || r.high.is_none()) => censored = Some((r.clone(), cell)),
-            Tok::Num(v) if value.is_none() => value = Some((*v, cell)),
-            Tok::NumFlag(v, f) if value.is_none() => {
-                value = Some((*v, cell));
+            Tok::Num(n) if value.is_none() => value = Some((n.clone(), cell)),
+            Tok::NumFlag(n, f) if value.is_none() => {
+                value = Some((n.clone(), cell));
                 flag = Some(f.clone());
             }
-            Tok::NumUnit(v, u, f) if value.is_none() => {
-                value = Some((*v, cell));
+            Tok::NumUnit(n, u, f) if value.is_none() => {
+                value = Some((n.clone(), cell));
                 glued_unit = Some(u.clone());
                 flag = f.clone().or(flag);
             }
             Tok::Garbled if value.is_none() => match dash_number(&cell.text) {
-                Some(v) => value = Some((v, cell)),
+                Some(n) => value = Some((n, cell)),
                 None => garbled = Some(cell),
             },
             Tok::Unit if value.is_some() => value_unit = value_unit.or(Some(cell)),
@@ -978,8 +978,8 @@ fn parse_reference_first<'a>(row: &'a [Cell], toks: &[Tok], name: String, start:
         }
     }
     let dash = |c: &Cell| labs::fold(&c.text).trim() == "-";
-    let (value, value_cell) = if let Some((v, cell)) = value {
-        (Value::Num(v), Some(cell))
+    let (value, value_cell) = if let Some((n, cell)) = value {
+        (Value::Num(n), Some(cell))
     } else if let Some((r, cell)) = censored {
         (Value::Text(r.text), Some(cell))
     } else if let Some(cell) = quals.last().copied().filter(|c| !dash(c)) {
@@ -1025,6 +1025,17 @@ fn agrees<T: PartialEq>(cell: &Cell, alt: &[Cell], read: impl Fn(&str) -> Option
     }
 }
 
+/// How a number is printed when the second pass read the same number in other
+/// characters (`6.48` for `6,48`, `4.20` for `4.2`): as the surer reading has it.
+fn surest_text(n: &PrintedNumber, cell: &Cell, alt: &[Cell], dict: &Dictionary) -> String {
+    overlapping(cell, alt)
+        .into_iter()
+        .filter(|a| a.conf > cell.conf)
+        .filter_map(|a| numeric(&a.text, dict).filter(|p| p.value == n.value).map(|p| (a.conf, p.text)))
+        .max_by(|(a, _), (b, _)| a.total_cmp(b))
+        .map_or_else(|| n.text.clone(), |(_, text)| text)
+}
+
 /// Second-pass cells in the row's band between `after` and `before` (x).
 fn in_band<'a>(row: &[Cell], alt: &'a [Cell], after: f64, before: f64) -> impl Iterator<Item = &'a Cell> {
     let top = row.iter().map(|c| c.bbox[1]).fold(f64::INFINITY, f64::min);
@@ -1041,7 +1052,7 @@ fn decimals(s: &str) -> usize {
 }
 
 fn read_number(s: &str, dict: &Dictionary) -> Option<u64> {
-    numeric(s, dict).map(|v| (v * 1e6).round() as u64)
+    numeric(s, dict).map(|n| (n.value * 1e6).round() as u64)
 }
 
 fn read_range(s: &str) -> Option<(Option<u64>, Option<u64>)> {
@@ -1152,8 +1163,9 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
     }
     let name_end = r.cells.iter().take_while(|c| r.value_cell.is_none_or(|v| !std::ptr::eq(*c, v))).fold(0.0, |x: f64, c| x.max(c.bbox[2]));
 
-    let (value, value_text, value_c) = match &r.value {
-        Value::Num(v) => {
+    let words = |t: &str| (None, Some(t.to_string()), Some(t.to_string()));
+    let ((value, value_text, value_as_printed), value_c) = match &r.value {
+        Value::Num(n) => {
             let cell = r.value_cell.expect("numeric values have a cell");
             let mut c = checked(cell, exact, agrees(cell, alt, |s| read_number(s, dict)));
             // `5.77↑` read as `5.771`: a digit or two more than the printed
@@ -1164,12 +1176,13 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
             if !exact && decimals(&cell.text) >= 3 && (2..=3).contains(&extra) {
                 c = c.min(0.6);
             }
-            (Some(*v), None, c)
+            let text = if exact { n.text.clone() } else { surest_text(n, cell, alt, dict) };
+            ((Some(n.value), None, Some(text)), c)
         }
-        Value::Text(t) if labs::is_qualitative_text(t) => (None, Some(t.clone()), 1.0),
+        Value::Text(t) if labs::is_qualitative_text(t) => (words(t), 1.0),
         Value::Text(t) => {
             let cell = r.value_cell.expect("text values have a cell");
-            (None, Some(t.clone()), checked(cell, exact, agrees(cell, alt, read_range)))
+            (words(t), checked(cell, exact, agrees(cell, alt, read_range)))
         }
         Value::Unreadable(t) => {
             // The second pass may have read what the first could not; a
@@ -1186,12 +1199,13 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
                     (start, first)
                 };
                 in_band(r.cells, alt, start, first).find_map(|c| {
-                    labs::parse_number(&c.text).or_else(|| number_with_flag(&c.text).map(|(v, _)| v)).map(|v| (v, c.conf))
+                    labs::printed_number(&c.text).or_else(|| number_with_flag(&c.text).map(|(n, _)| n)).map(|n| (n, c.conf))
                 })
             };
             match from_alt {
-                Some((v, c)) => (Some(v), None, c.min(0.85)),
-                None => (None, (!t.is_empty()).then(|| t.clone()), 0.0),
+                Some((n, c)) => ((Some(n.value), None, Some(n.text)), c.min(0.85)),
+                None if t.is_empty() => ((None, None, None), 0.0),
+                None => (words(t), 0.0),
             }
         }
         Value::Blank => unreachable!("blank rows returned above"),
@@ -1252,6 +1266,7 @@ fn build(r: &ResultRow<'_>, page: &OcrPage, alt: &[Cell], exact: bool, table: &T
         loinc: analyte.map(|a| a.code.clone()),
         value,
         value_text,
+        value_as_printed,
         unit: unit_text,
         ref_low,
         ref_high,
@@ -1595,6 +1610,9 @@ mod tests {
                 ("白蛋白/球蛋白比值A/G", "1759-0", 1.663_082_437_275_985_7, None, Some(1.2), Some(2.4), None),
             ]
         );
+        // The ratio is printed with more digits than its number can hold.
+        let printed: Vec<_> = x.results.iter().map(|r| r.value_as_printed.as_deref().unwrap()).collect();
+        assert_eq!(printed, ["463", "3.05", "0.875", "1.663082437275985663"]);
         assert!(x.results.iter().all(|r| r.panel.as_deref() == Some("肾功一号(UREA,UA,CREA)")));
         let blank: Vec<_> = x.blank.iter().map(|b| (b.analyte_name.as_str(), b.loinc.as_deref())).collect();
         assert_eq!(blank, [("总胆固醇 TChol", Some("2093-3"))]);
@@ -1642,6 +1660,67 @@ mod tests {
             ]
         );
         assert_eq!(x.results[4].value_text.as_deref(), Some("neg"));
+    }
+
+    #[test]
+    fn a_value_keeps_its_printed_digits() {
+        let d = doc(
+            vec![
+                line(40.0, &[("项目", 50.0), ("结果", 250.0), ("单位", 360.0), ("参考范围", 460.0)]),
+                line(60.0, &[("甘油三酯(TG)", 50.0), ("4.20", 250.0), ("mmol/L", 360.0), ("0-1.70", 460.0)]),
+                line(80.0, &[("总胆固醇(TC)", 50.0), ("5.10↑", 250.0), ("mmol/L", 360.0), ("0-5.00", 460.0)]),
+                line(100.0, &[("低密度脂蛋白胆固醇(LDL-C)", 50.0), ("↑3.50", 250.0), ("mmol/L", 360.0), ("0-3.40", 460.0)]),
+                line(120.0, &[("高密度脂蛋白胆固醇(HDL-C)", 50.0), ("0.80mmol/L↓", 250.0), (">1.00", 460.0)]),
+                line(140.0, &[("葡萄糖(GLU)", 50.0), ("5,30", 250.0), ("mmol/L", 360.0), ("3,90-6,10", 460.0)]),
+                line(160.0, &[("铁蛋白", 50.0), ("1,480", 250.0), ("ng/mL", 360.0), ("15-200", 460.0)]),
+                line(180.0, &[("肌酐(CREA)", 50.0), ("７０.０", 250.0), ("μmol/L", 360.0), ("57-97", 460.0)]),
+                line(200.0, &[("甲胎蛋白(AFP)", 50.0), ("<1.30", 250.0), ("ng/mL", 360.0), ("0-10", 460.0)]),
+                line(220.0, &[("尿酸(UA)", 50.0), ("3b0", 250.0), ("μmol/L", 360.0), ("208-428", 460.0)]),
+            ],
+            "text_layer",
+        );
+        let x = extract(&d, None, Dictionary::builtin());
+        let got: Vec<_> = x.results.iter().map(|r| (r.value, r.value_text.as_deref(), r.value_as_printed.as_deref().unwrap())).collect();
+        assert_eq!(
+            got,
+            [
+                (Some(4.2), None, "4.20"),
+                (Some(5.1), None, "5.10"),
+                (Some(3.5), None, "3.50"),
+                (Some(0.8), None, "0.80"),
+                // A decimal comma and a thousands separator stay as printed.
+                (Some(5.3), None, "5,30"),
+                (Some(1480.0), None, "1,480"),
+                (Some(70.0), None, "70.0"),
+                (None, Some("<1.30"), "<1.30"),
+                (None, Some("3b0"), "3b0"),
+            ],
+            "{:#?}",
+            x.results
+        );
+    }
+
+    /// The same number in other characters is no disagreement about the
+    /// value, but only one of the readings is what the report prints.
+    #[test]
+    fn the_surer_reading_gives_the_printed_digits() {
+        let read = |first: (&str, f64), second: (&str, f64)| {
+            let row = |(value, conf): (&str, f64)| {
+                let mut l = line(60.0, &[("红细胞计数(RBC)", 50.0), (value, 250.0), ("×10¹²/L", 360.0), ("4.30-5.80", 460.0)]);
+                l.words[1].confidence = conf;
+                vec![l]
+            };
+            let mut d = page(842.0, row(first));
+            d.pages[0].alt_lines = Some(row(second));
+            let x = extract(&d, None, Dictionary::builtin());
+            let r = &x.results[0];
+            (r.value.unwrap(), r.value_as_printed.clone().unwrap(), r.confidence)
+        };
+        assert_eq!(read(("6,48", 0.5), ("6.48", 1.0)), (6.48, "6.48".into(), 1.0));
+        assert_eq!(read(("4.2", 0.5), ("4.20", 1.0)), (4.2, "4.20".into(), 1.0));
+        assert_eq!(read(("4.20", 1.0), ("4.2", 0.5)), (4.2, "4.20".into(), 1.0));
+        // Another number is a disagreement: the first reading stands, and waits for review.
+        assert_eq!(read(("4.20", 0.5), ("4.28", 1.0)), (4.2, "4.20".into(), 0.5));
     }
 
     /// A page with the report's own table, then a table that sets this

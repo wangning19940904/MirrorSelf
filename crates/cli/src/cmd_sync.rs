@@ -12,11 +12,11 @@ use mirrorself_core::sync::{self, state, SecretStore};
 use mirrorself_core::App;
 use serde_json::{json, Value};
 
-use crate::render::Out;
+use crate::render::{plain, Out};
 
 #[derive(Subcommand)]
 pub enum SyncCmd {
-    /// List the sync recipes in mirrorself.toml with their state
+    /// List the sync recipes in mirrorself.toml and recipes/ with their state
     List,
     /// Run one recipe now, or every recipe that is due
     Run {
@@ -129,7 +129,7 @@ pub fn run(app: &App, cmd: SyncCmd, out: Out<'_>) -> Result<()> {
     Ok(())
 }
 
-fn read_stdin_secret() -> Result<String> {
+pub(crate) fn read_stdin_secret() -> Result<String> {
     let stdin = std::io::stdin();
     if stdin.is_terminal() {
         eprintln!("Paste the secret and press Enter (input is visible; prefer --from-env VAR or a pipe):");
@@ -149,7 +149,7 @@ fn text(v: &Value) -> &str {
 fn render_list(v: &Value) -> String {
     let recipes = v["recipes"].as_array().map(Vec::as_slice).unwrap_or_default();
     if recipes.is_empty() {
-        return "No sync recipes configured. Add [[sync]] tables to mirrorself.toml (see docs/sync.md).\n".into();
+        return "No sync recipes configured. Add [[sync]] tables to mirrorself.toml or to a file in recipes/ (see docs/sync.md).\n".into();
     }
     let mut out = String::new();
     for r in recipes {
@@ -175,7 +175,10 @@ fn render_list(v: &Value) -> String {
             text(&r["kind"]),
             status
         );
-        let _ = writeln!(out, "    {what}");
+        let _ = writeln!(out, "    {}", plain(&what));
+        if text(&r["written_in"]) != "mirrorself.toml" {
+            let _ = writeln!(out, "    from {}", text(&r["written_in"]));
+        }
         let _ = writeln!(
             out,
             "    cursor {}  last success {}",
@@ -225,7 +228,14 @@ fn render_runs(v: &Value) -> String {
         }
         if let Some(p) = r["process"].as_object() {
             let errors = p["runs"].as_array().into_iter().flatten().filter(|x| x["status"] != "ok").count();
-            let _ = writeln!(out, "    processed: {} run(s), {} error(s)", p["runs"].as_array().map_or(0, Vec::len), errors);
+            let _ = write!(out, "    processed: {} run(s), {} error(s)", p["runs"].as_array().map_or(0, Vec::len), errors);
+            for run in p["runs"].as_array().into_iter().flatten() {
+                out.push_str(&crate::render::recipe_problems(&run["outputs"]));
+                if let Some(n) = run["outputs"]["records_with_problems"].as_i64().filter(|n| *n > 0) {
+                    let _ = write!(out, "\n    {n} record(s) hold values that did not fit their field (record_problems in v_c_*)");
+                }
+            }
+            out.push('\n');
         }
     }
     out

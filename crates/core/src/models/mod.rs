@@ -31,7 +31,7 @@ use crate::labs::Dictionary;
 pub use validate::{validate, Context as ValidateContext, Reason, Validated};
 
 /// Version of the built-in extractor; part of `report.extract`'s outputs.
-pub const RULES_VERSION: &str = "1.2.0";
+pub const RULES_VERSION: &str = "1.3.0";
 
 #[derive(Debug, Clone, Copy)]
 pub struct DocumentInput<'a> {
@@ -174,6 +174,10 @@ pub struct LabResult {
     pub value: Option<f64>,
     /// Qualitative results (`阴性`, `negative`) or values that did not parse.
     pub value_text: Option<String>,
+    /// The value as printed, without its flag and unit: `4.20` where `value`
+    /// is 4.2, or the same words as `value_text` (untrusted document text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub value_as_printed: Option<String>,
     /// Unit as printed.
     pub unit: Option<String>,
     pub ref_low: Option<f64>,

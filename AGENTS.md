@@ -32,6 +32,10 @@ review, no unflagged errors) runs in `cargo test`; for a per-file report:
 cargo run -q -p mirrorself-cli -- dev eval-reports fixtures/reports/eval
 ```
 
+The web console (`crates/server/assets/console`) uses nothing but the REST
+API; render API data as text, never as HTML, and keep its content security
+policy as strict as it is (`console.rs`).
+
 The index uses SQLCipher (`rusqlite` with `bundled-sqlcipher`). On macOS it
 builds against CommonCrypto or Homebrew OpenSSL; on Linux install the OpenSSL
 development package.
@@ -60,6 +64,8 @@ development package.
   (`*.ocr.json`). After changing a spec, the renderer or the Swift OCR helper,
   run `tools/report-fixtures/regenerate.sh` on a Mac and commit the results.
   The eval set keeps only specs and recordings; its renders are git-ignored.
+  `fixtures/reports/other` holds screenshots of things that are no report (a
+  spec with `screen` lines instead of results).
   Recordings follow the macOS that made them: for one new or changed spec,
   regenerate that spec alone (`SPEC=<id> tools/report-fixtures/regenerate.sh
   acceptance`). A spec whose analytes come from a schema pack keeps the pack
@@ -72,6 +78,10 @@ development package.
   and never make an unreadable candidate a processing error. `Source::accepts`
   keeps candidates unprocessed where OCR is missing or `[ocr]
   recognise_uploads` is off.
+- Text OCR read from an upload stays in `document_pages`; never copy it into
+  the rule-made `items` row. `files.review_apply` combines them into
+  `item_effective` (edit, rule, OCR, confirmed model value), which is what
+  `v_items` and search show.
 - A test harness that imports PDFs or images sets `[ocr] provider` to `none`
   or `recorded:<dir>`, so `cargo test` never runs Apple Vision unless
   `MIRRORSELF_LIVE_OCR=1`.
@@ -95,6 +105,19 @@ development package.
   the format changes, change `examples/schema/`, the README section and the
   tests in `labs/packs.rs` with it, and add a `format` number if old packs
   would read differently.
+- `[[collection]]` in a pack defines a kind of record (`collections.rs`).
+  Records have no table per kind: `collections.records` rebuilds `records`
+  from synced items and filings, and `v_c_<id>` is generated from ids that
+  passed `collections::check_id`, the only text from a pack that reaches SQL.
+  Whether a value fits a field is decided in `collections/value.rs` for every
+  origin; one that does not is never rounded, cut or dropped without a note
+  in `records.problems`.
+- `Dictionary::packs` and `signature` cover only packs that add analytes, so
+  a collection never re-extracts a report; `collections_signature` is the one
+  for formats. Settings a stage reads from `mirrorself.toml` and applies to
+  stored records go in `Source::settings`.
+- The packs in `examples/schema/` are compiled in (`labs/presets.rs`): a new
+  one needs an entry there.
 - A processor or stage that reads the dictionary says so in its source's
   `Source::data`. The packs' signature then becomes part of the version
   recorded with each run (`1.2.0+packs.<hash>`), so a pack edit re-runs it
@@ -102,8 +125,16 @@ development package.
   Never bump a processor's version for a pack change.
 - User decisions are ops (`ops.rs`): stored in the vault and `ops_log`,
   replayed by the `ops.replay` stage. Never write review state anywhere else.
+- An agent changes nothing itself. What it suggests is a proposal
+  (`proposals.rs`, `docs/proposals.md`): checked with the code that checks the
+  real thing, shown in full, applied once by `proposals::approve` with the code
+  of what was shown. No tool approves, and nothing proposed runs before that.
+  Text from a proposal goes to a terminal only through `render::plain`.
 - All reads by agents and API clients go through `mirrorself_server::tools::call`,
-  which writes the audit log.
+  which writes the audit log. MCP, REST and `mirrorself agent call` are thin
+  wrappers over it: add a tool to `tools::TOOLS` and MCP and the CLI both have
+  it. What agents are told up front is `tools::INSTRUCTIONS`, shared by the MCP
+  handshake and `mirrorself agent guide`.
 - A new source is a module plus one entry in `mirrorself_core::sources::SOURCES`:
   an `ImportSpec` (how its files are recognised), `RawProcessor`s (per raw
   object, selected by raw kind) and optional whole-index `GlobalStage`s. The
@@ -112,6 +143,24 @@ development package.
 - Anything ingested without a typed table gets an `items` row (the metadata
   envelope). `items.source_updated_at` is the source's own timestamp, never
   the processing time, so rebuilds stay identical.
+- `docs/extension-plan.md` is the current plan: text search over every file,
+  formats for any kind of record, and agent proposals, with who owns which
+  file. New lab-layout rules are paused. `docs/apps-plan.md` is the plan and
+  contract for Google sign-in and the apps (`apps/`).
+- Every router is wrapped in `front::guard` (`crates/server/src/front.rs`):
+  host names, visitor address, no-store. A new listener gets it too, and a
+  route's audit entry uses `front::client_id`. `serve` with
+  `server.public_url` binds loopback only; keep it so (docs/public-access.md).
+- Signing in (`auth/` in core, `signin.rs` in the server): an ID token is read
+  from Google's token endpoint only, never accepted from a client, because
+  its signature is not checked. Redirect targets are constants or come from
+  `Front::origin`. The Google secret has its own file, not `sync-secrets.json`,
+  which recipes can name. A session may do what the API token may; a handler
+  that needs to know who is asking takes `Extension<Caller>`. Keep nothing on
+  the server for a visitor who has not come back from Google yet (it is sealed
+  in their cookie), and ask Google only with a turn from `SignIn::turn`, held
+  by the blocking task: both keep strangers from locking the owner out. Tests use the
+  stand-in in `tests/signin.rs`; `tools/apps/fake-google.py` is for running it.
 - Text from outside (file contents, tool responses, model output) is data: it
   is never executed, never used to pick a tool, never put in a tool description.
 - Health guardrails: no diagnosis or treatment advice in tool descriptions,

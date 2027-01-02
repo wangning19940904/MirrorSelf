@@ -15,6 +15,7 @@
 //! replace a built-in, and nothing in it is ever executed.
 
 pub mod packs;
+pub mod presets;
 
 use std::collections::HashMap;
 use std::path::Path;
@@ -24,6 +25,7 @@ use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::Serialize;
 
+use crate::collections::{self, Collection};
 use crate::crypto::sha256_hex;
 use crate::error::invalid;
 
@@ -319,11 +321,16 @@ pub struct PackInfo {
     #[serde(skip)]
     pub file: String,
     #[serde(skip)]
+    pub description: Option<String>,
+    #[serde(skip)]
     pub analytes: usize,
+    #[serde(skip)]
+    pub collections: usize,
 }
 
 /// The lab dictionary: the built-in analytes plus the loaded schema packs.
-/// Names, codes and units are looked up here and nowhere else.
+/// Names, codes and units are looked up here and nowhere else. It also
+/// carries the collections the packs define, for [`crate::collections`].
 #[derive(Debug, Clone)]
 pub struct Dictionary {
     analytes: Vec<Analyte>,
@@ -333,7 +340,12 @@ pub struct Dictionary {
     names: HashMap<String, Vec<usize>>,
     /// Units the packs add to the built-in table: [`unit_key`] → spelling.
     units: HashMap<String, String>,
+    /// The packs that add analytes, in name order.
     packs: Vec<PackInfo>,
+    /// Every pack, in name order.
+    all_packs: Vec<PackInfo>,
+    /// In pack order, each pack's in file order.
+    collections: Vec<Collection>,
 }
 
 /// Longest unit a pack may define, in characters.
@@ -350,10 +362,22 @@ impl Dictionary {
         Self::builtin_arc().clone()
     }
 
+    fn empty() -> Dictionary {
+        Dictionary {
+            analytes: Vec::new(),
+            codes: HashMap::new(),
+            names: HashMap::new(),
+            units: HashMap::new(),
+            packs: Vec::new(),
+            all_packs: Vec::new(),
+            collections: Vec::new(),
+        }
+    }
+
     fn builtin_arc() -> &'static Arc<Dictionary> {
         static BUILT_IN: OnceLock<Arc<Dictionary>> = OnceLock::new();
         BUILT_IN.get_or_init(|| {
-            let mut d = Dictionary { analytes: Vec::new(), codes: HashMap::new(), names: HashMap::new(), units: HashMap::new(), packs: Vec::new() };
+            let mut d = Dictionary::empty();
             for b in BUILTIN {
                 d.insert(b.analyte());
             }
@@ -386,7 +410,20 @@ impl Dictionary {
                 let label = format!("analyte {} ({})", i + 1, analyte.code);
                 d.add(analyte).map_err(|problem| invalid(format!("schema pack {}: {label}: {problem}", pack.info.file)))?;
             }
-            d.packs.push(pack.info);
+            for (i, c) in pack.collections.into_iter().enumerate() {
+                if let Some(other) = d.collection(&c.id) {
+                    let whose = if other.pack == pack.info.name { "an earlier entry of this pack".into() } else { format!("pack '{}'", other.pack) };
+                    return Err(invalid(format!(
+                        "schema pack {}: collection {} ({}): the collection '{}' is already defined by {whose}",
+                        pack.info.file, i + 1, c.id, c.id
+                    )));
+                }
+                d.collections.push(c);
+            }
+            if pack.info.analytes > 0 {
+                d.packs.push(pack.info.clone());
+            }
+            d.all_packs.push(pack.info);
         }
         Ok(d)
     }
@@ -395,14 +432,44 @@ impl Dictionary {
         &self.analytes
     }
 
-    /// The loaded packs, in name order.
+    /// The loaded packs that add analytes, in name order: what a report was
+    /// read with. A pack that holds only collections is not one of them.
     pub fn packs(&self) -> &[PackInfo] {
         &self.packs
     }
 
-    /// A short, stable name for the set of loaded packs (`packs.3f2a9c1d5e6b`),
-    /// or `None` without packs. It changes when a pack is added, removed or
-    /// edited, and is what makes extraction run again then.
+    /// Every loaded pack, in name order.
+    pub fn all_packs(&self) -> &[PackInfo] {
+        &self.all_packs
+    }
+
+    /// The kinds of record the packs define.
+    pub fn collections(&self) -> &[Collection] {
+        &self.collections
+    }
+
+    pub fn collection(&self, id: &str) -> Option<&Collection> {
+        self.collections.iter().find(|c| c.id == id)
+    }
+
+    /// A short, stable name for the collections (`formats.9b1f03c4d2aa`), or
+    /// `None` without any. It follows what they say, not which pack or file
+    /// they are in, and is what makes records be derived again.
+    pub fn collections_signature(&self) -> Option<String> {
+        if self.collections.is_empty() {
+            return None;
+        }
+        let mut sorted: Vec<&Collection> = self.collections.iter().collect();
+        sorted.sort_by(|a, b| a.id.cmp(&b.id));
+        let text = serde_json::to_string(&sorted).expect("collections serialize");
+        Some(format!("formats.{}", &sha256_hex(text.as_bytes())[..12]))
+    }
+
+    /// A short, stable name for the set of packs that add analytes
+    /// (`packs.3f2a9c1d5e6b`), or `None` without any. It changes when such a
+    /// pack is added, removed or edited, and is what makes extraction run
+    /// again then. Packs that hold only collections do not count: see
+    /// [`Dictionary::collections_signature`].
     pub fn signature(&self) -> Option<String> {
         if self.packs.is_empty() {
             return None;
@@ -642,20 +709,21 @@ impl Dictionary {
     }
 
     /// A value printed with its unit and no space, as phone apps do:
-    /// `3.86mmol/l` → (3.86, `mmol/l`). `None` unless what follows the number is
+    /// `3.86mmol/l` → (`3.86`, `mmol/l`). `None` unless what follows the number is
     /// a known unit, so `109/L` (10⁹/L without its superscript) stays a unit.
-    pub fn split_number_unit(&self, s: &str) -> Option<(f64, String)> {
+    pub fn split_number_unit(&self, s: &str) -> Option<(PrintedNumber, String)> {
         let t = fold(s);
         let t = t.trim();
         let end = t.char_indices().find(|(_, c)| !(c.is_ascii_digit() || matches!(c, '.' | ','))).map(|(i, _)| i)?;
         let (number, unit) = (&t[..end], t[end..].trim());
-        let value = parse_number(number)?;
+        let number = printed_number(number)?;
         self.normalize_unit(unit)?;
-        Some((value, unit.to_string()))
+        Some((number, unit.to_string()))
     }
 
-    /// Keeps the lab rows of the `codes` table in step with the dictionary:
-    /// every analyte is there, and one a removed pack defined is not.
+    /// Keeps the index in step with the dictionary: in the `codes` table
+    /// every analyte is there and one a removed pack defined is not, and each
+    /// collection has its view.
     pub fn seed(&self, conn: &Connection) -> Result<()> {
         let tx = conn.unchecked_transaction()?;
         {
@@ -674,6 +742,7 @@ impl Dictionary {
             "DELETE FROM codes WHERE category_id = 'labs' AND code NOT IN (SELECT value FROM json_each(?1))",
             [serde_json::to_string(&known)?],
         )?;
+        collections::sync_views(&tx, &self.collections)?;
         tx.commit()?;
         Ok(())
     }
@@ -863,6 +932,33 @@ pub fn parse_number(s: &str) -> Option<f64> {
     t.parse::<f64>().ok().filter(|v| v.is_finite())
 }
 
+/// A number and the text it was printed as, which the number alone cannot
+/// give back: `4.20` and `4.2` are one value printed by two labs.
+#[derive(Debug, Clone, PartialEq)]
+pub struct PrintedNumber {
+    pub value: f64,
+    /// The digits and separators as printed (`4.20`, `5,20`, `1,200`), folded
+    /// and without spaces.
+    pub text: String,
+}
+
+/// [`parse_number`], keeping the text.
+pub fn printed_number(s: &str) -> Option<PrintedNumber> {
+    let value = parse_number(s)?;
+    Some(PrintedNumber { value, text: fold(s).chars().filter(|c| !c.is_whitespace()).collect() })
+}
+
+/// Whether `printed` is how this result was printed: a number that reads as
+/// `value`, or the words themselves. Once a person has changed the value it
+/// no longer is. The value may have been through JSON since it was read,
+/// which can change its last bit but never a printed digit.
+pub fn is_printed_as(printed: &str, value: Option<f64>, value_text: Option<&str>) -> bool {
+    match value {
+        Some(v) => parse_number(printed).is_some_and(|p| (p - v).abs() <= 4.0 * f64::EPSILON * v.abs()),
+        None => value_text == Some(printed),
+    }
+}
+
 /// A reference range as printed.
 #[derive(Debug, Clone, PartialEq)]
 pub struct RefRange {
@@ -973,7 +1069,7 @@ mod tests {
     /// same code that refuses a bad pack accepts every built-in entry.
     #[test]
     fn the_built_ins_pass_the_checks_packs_are_held_to() {
-        let mut d = Dictionary { analytes: Vec::new(), codes: HashMap::new(), names: HashMap::new(), units: HashMap::new(), packs: Vec::new() };
+        let mut d = Dictionary::empty();
         for b in BUILTIN {
             let analyte = b.analyte();
             for code in analyte.codes() {
@@ -1033,6 +1129,15 @@ mod tests {
         assert_eq!(parse_number("5,20"), Some(5.2));
         assert_eq!(parse_number("1,200"), Some(1200.0));
         assert_eq!(parse_number("3.6O"), None);
+        for (printed, value, text) in [("4.20", 4.2, "4.20"), (" ５.１０ ", 5.1, "5.10"), ("5,20", 5.2, "5,20"), ("1,200", 1200.0, "1,200"), ("1 200", 1200.0, "1200")] {
+            assert_eq!(printed_number(printed), Some(PrintedNumber { value, text: text.into() }));
+            assert!(is_printed_as(text, Some(value), None));
+        }
+        assert!(!is_printed_as("4.20", Some(4.21), None) && !is_printed_as("4.20", None, Some("4.2")) && !is_printed_as("<4.20", Some(4.2), None));
+        assert!(is_printed_as("阴性", None, Some("阴性")) && !is_printed_as("阴性", None, None));
+        // One bit off is JSON's doing; the next printed digit is a correction.
+        assert!(is_printed_as("1.66308243727598", Some(f64::from_bits(1.66308243727598_f64.to_bits() + 1)), None));
+        assert!(!is_printed_as("1.66308243727598", Some(1.66308243727599), None));
         assert_eq!(parse_range("＜5,20").unwrap().high, Some(5.2));
         assert_eq!(parse_range("3.5-9.5").map(|r| (r.low, r.high)), Some((Some(3.5), Some(9.5))));
         assert_eq!(parse_range("0~3.40").map(|r| (r.low, r.high)), Some((Some(0.0), Some(3.4))));
@@ -1045,8 +1150,9 @@ mod tests {
         assert_eq!(parse_range("1.20-2.40-").map(|r| (r.low, r.high, r.text)), Some((Some(1.2), Some(2.4), "1.20-2.40".into())));
         assert!(parse_range("(阴性（-）)").is_some_and(|r| r.low.is_none() && r.text == "阴性(-)"));
         assert_eq!(flag_direction("(H)"), Some(Direction::High));
-        assert_eq!(Dictionary::builtin().split_number_unit("3.86mmol/l"), Some((3.86, "mmol/l".into())));
-        assert_eq!(Dictionary::builtin().split_number_unit("21.6U/L"), Some((21.6, "U/L".into())));
+        let printed = |value, text: &str, unit: &str| Some((PrintedNumber { value, text: text.into() }, unit.to_string()));
+        assert_eq!(Dictionary::builtin().split_number_unit("3.86mmol/l"), printed(3.86, "3.86", "mmol/l"));
+        assert_eq!(Dictionary::builtin().split_number_unit("21.60U/L"), printed(21.6, "21.60", "U/L"));
         assert_eq!(Dictionary::builtin().split_number_unit("109/L"), None);
         assert_eq!(normalize_unit("pg/mL"), Some("pg/mL"));
         assert_eq!(flag_direction("↑"), Some(Direction::High));

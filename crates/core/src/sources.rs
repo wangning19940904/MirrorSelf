@@ -117,6 +117,10 @@ pub struct Source {
     /// exactly as a version bump does. [`no_data`] unless a processor reads
     /// such data.
     pub data: fn(processor: &Processor, labs: &Dictionary) -> Option<String>,
+    /// The same for what one of its processors or stages reads from
+    /// `mirrorself.toml` and applies to records already stored. [`no_settings`]
+    /// unless a change there has to re-run it.
+    pub settings: fn(processor: &Processor, config: &Config) -> Option<String>,
 }
 
 /// The default [`Source::accepts`]: every kind its processors list.
@@ -126,6 +130,11 @@ pub fn accept_all(_config: &Config, _models: &dyn ModelProvider, _kind: &str) ->
 
 /// The default [`Source::data`]: processors that read only their input.
 pub fn no_data(_processor: &Processor, _labs: &Dictionary) -> Option<String> {
+    None
+}
+
+/// The default [`Source::settings`]: nothing that has to re-run a processor.
+pub fn no_settings(_processor: &Processor, _config: &Config) -> Option<String> {
     None
 }
 
@@ -143,6 +152,7 @@ impl Source {
             derived_tables: &[],
             accepts: accept_all,
             data: no_data,
+            settings: no_settings,
         }
     }
 }
@@ -155,6 +165,8 @@ pub static SOURCES: &[&Source] = &[
     &crate::pipeline::files::SOURCE,
     &crate::sync::SOURCE,
     &crate::pipeline::report::SOURCE,
+    &crate::collections::SOURCE,
+    &crate::proposals::SOURCE,
 ];
 
 pub fn import_specs() -> impl Iterator<Item = &'static ImportSpec> {

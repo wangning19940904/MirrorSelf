@@ -110,13 +110,15 @@ pub fn run_id(p: &Processor, raw_id: Option<&str>) -> String {
 }
 
 /// The version recorded with a run, and compared to decide whether it is
-/// current: the processor's own, plus the signature of the data it reads
-/// when its source names any ([`Source::data`]), as semver build metadata:
-/// `1.2.0+packs.3f2a9c1d5e6b`.
-fn recorded_version(source: Option<&Source>, p: &Processor, labs: &Dictionary) -> String {
-    match source.and_then(|s| (s.data)(p, labs)) {
-        Some(data) => format!("{}+{data}", p.version),
-        None => p.version.to_string(),
+/// current: the processor's own, plus the signature of the data and settings
+/// it reads when its source names any ([`Source::data`], [`Source::settings`]),
+/// as semver build metadata: `1.2.0+packs.3f2a9c1d5e6b`.
+fn recorded_version(source: Option<&Source>, p: &Processor, config: &Config, labs: &Dictionary) -> String {
+    let read: Vec<String> = source.into_iter().flat_map(|s| [(s.data)(p, labs), (s.settings)(p, config)]).flatten().collect();
+    if read.is_empty() {
+        p.version.to_string()
+    } else {
+        format!("{}+{}", p.version, read.join("."))
     }
 }
 
@@ -168,11 +170,33 @@ pub fn process(
     for raw in &pending {
         report.runs.push(run_raw(conn, vault, config, models, labs, raw)?);
     }
-    if rebuild || !pending.is_empty() || global_stale(conn, labs)? {
+    if rebuild || !pending.is_empty() || global_stale(conn, config, labs)? {
         report.runs.extend(run_global(conn, vault, config, labs)?);
     }
     report.elapsed_ms = started.elapsed().as_millis();
     Ok(report)
+}
+
+/// Runs the per-object processors on one raw object and no whole-index
+/// stage. Only for objects that no stage reads, such as what an agent
+/// proposes: [`process`] would recompute every daily metric for them.
+pub(crate) fn process_object(
+    conn: &Connection,
+    vault: &Vault,
+    config: &Config,
+    models: &dyn ModelProvider,
+    labs: &Dictionary,
+    raw_id: &str,
+    kind: &str,
+) -> Result<Vec<RunReport>> {
+    let mut reports = Vec::new();
+    for (source, p) in SOURCES.iter().flat_map(|s| s.raw.iter().map(move |p| (s, p))) {
+        if p.kinds.contains(&kind) && (source.accepts)(config, models, kind) {
+            let version = recorded_version(Some(source), &p.processor, config, labs);
+            reports.push(run_raw(conn, vault, config, models, labs, &PendingRaw { id: raw_id.into(), processor: p, version })?);
+        }
+    }
+    Ok(reports)
 }
 
 pub(crate) fn insert_raw(conn: &Connection, vault: &Vault, id: &str, meta: &RawMeta) -> Result<bool> {
@@ -265,7 +289,7 @@ fn pending_raw(conn: &Connection, config: &Config, models: &dyn ModelProvider, l
             continue;
         }
         let name = p.processor.name;
-        let version = recorded_version(Some(source), &p.processor, labs);
+        let version = recorded_version(Some(source), &p.processor, config, labs);
         // A new processor version (or new data under the same version: an
         // edited schema pack) reprocesses every object of its kinds from
         // scratch, in import order, so ownership of shared records stays stable.
@@ -302,11 +326,11 @@ fn clear_processor_outputs(conn: &Connection, p: &RawProcessor) -> Result<()> {
     Ok(())
 }
 
-fn global_stale(conn: &Connection, labs: &Dictionary) -> Result<bool> {
+fn global_stale(conn: &Connection, config: &Config, labs: &Dictionary) -> Result<bool> {
     for (source, stage) in global_stages() {
         let ok: i64 = conn.query_row(
             "SELECT count(*) FROM processor_runs WHERE id = ?1 AND status = 'ok' AND version = ?2",
-            params![run_id(&stage.processor, None), recorded_version(source, &stage.processor, labs)],
+            params![run_id(&stage.processor, None), recorded_version(source, &stage.processor, config, labs)],
             |r| r.get(0),
         )?;
         if ok == 0 {
@@ -401,7 +425,7 @@ fn run_global(conn: &Connection, vault: &Vault, config: &Config, labs: &Dictiona
     let mut reports = Vec::new();
     for (source, stage) in global_stages() {
         let p = &stage.processor;
-        let version = recorded_version(source, p, labs);
+        let version = recorded_version(source, p, config, labs);
         let run = run_id(p, None);
         let started_at = now_utc_string();
         let timer = Instant::now();

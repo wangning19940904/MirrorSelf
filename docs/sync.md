@@ -38,18 +38,25 @@ All of them accept `--json`. `sync run` exits non-zero when a recipe failed
 (1) or is paused or refused (6). `sync run --due` from cron or launchd works
 as well as the daemon; both use the same state.
 
+The daemon reads the recipes again before every round, at least once a minute,
+so a recipe you add, change or remove counts without a restart. If they do not
+load, it says so once and goes on with those it has.
+
 ## Recipe reference
 
-Recipes are `[[sync]]` tables in `mirrorself.toml`. They are checked when
-the file is read, and a bad recipe stops `mirrorself` with an error naming
-the recipe and the field.
+Recipes are `[[sync]]` tables in `mirrorself.toml` or in any `*.toml` file in
+`<home>/recipes/`, which may hold nothing else. They are checked when the file
+is read, and a bad recipe stops `mirrorself` with an error naming the recipe
+and the field. Names are unique across all of these files; a clash is an error
+that names both places. A source that an agent proposed and you approved is
+`<home>/recipes/<name>.toml` ([Proposals](proposals.md)).
 
 | Key | Required | Meaning |
 |---|---|---|
 | `name` | yes | Unique; `a-z`, `0-9`, `_`, `-`. |
 | `adapter` | yes | `mcp` or `cli`. |
 | `source` | yes | `raw_objects.source` of what is stored, e.g. `github`. |
-| `kind` | yes | `raw_objects.kind`: `mcp_response`, `cli_response`, or a typed kind such as `feishu_calendar_events`. The kind picks the parser. |
+| `kind` | yes | `raw_objects.kind`: `mcp_response`, `cli_response`, or a typed kind such as `feishu_calendar_events`. The kind picks the parser. Kinds that hold your decisions or a model's answers are refused. |
 | `interval` | yes | How often the recipe is due: `30s`, `15m`, `1h`, `1d`, `1w`. At least `1m`. |
 | `overlap` | no | How far each window reaches back before the cursor (default `0s`). Records in the overlap come back again; see de-duplication below. |
 | `lookback` | no | Length of the first window, before there is a cursor (default `7d`). |
@@ -118,10 +125,12 @@ it printed, else its text.
 | `title_field`, `text_field` | Where the title (first line, 200 characters) and text come from. Defaults: the first of `title`, `name`, `subject`, `summary`, `message`, and of `body`, `description`, `text`, `content`. |
 | `time_field`, `end_field` | When the record happened: RFC 3339, `YYYY-MM-DD`, or Unix seconds or milliseconds. |
 | `updated_field` | The source's own last-modified time → `items.source_updated_at`. |
+| `collection`, `fields` | Also keep each record in a collection of a schema pack; see [Filling a collection](#filling-a-collection). |
 
 Paths are dot-separated object keys, e.g. `commit.author.date`. The rules are
 read when a response is processed; after changing them, run
-`mirrorself process --rebuild`.
+`mirrorself process --rebuild`. `collection` and `fields` are read from the
+items already stored: for them `mirrorself process` is enough.
 
 ## The GitHub recipe
 
@@ -273,6 +282,63 @@ args = [
 secret is needed here. If a future command needs a token, put it in
 `[sync.cli.env]` as `"${secret:<name>}"`, never in `args`.
 
+## Filling a collection
+
+A schema pack can define a kind of record with typed fields (README, "Schema
+packs"). A recipe fills it by naming the collection and saying where each
+field is in a record. This one reads a list of books the user keeps in a
+JSON file, into the `book` preset (`mirrorself schema add book`):
+
+```toml
+[[sync]]
+name = "reading-list"
+adapter = "cli"
+source = "reading_list"
+kind = "cli_response"
+interval = "1d"
+utc_offset = "+08:00"
+[sync.cli]
+program = "cat"
+args = ["/path/to/reading-list.json"]
+[sync.items]
+subtype = "book"
+category = "culture"
+records = "books"
+collection = "book"
+[sync.items.fields]
+title = "name"
+author = "authors"
+finished_on = "finished_at"
+rating = "my.stars"
+owned = { value = true }
+price = { path = "paid.cents", currency_path = "paid.currency", minor_units = true }
+```
+
+A field takes a path, like the rules above, or a table:
+
+| Key | Meaning |
+|---|---|
+| `path` | Where the value is. |
+| `value` | Instead of `path`: the same value for every record. |
+| `currency` | For a money field: the currency of every amount. |
+| `currency_path` | For a money field: where the currency is. |
+| `minor_units` | For a money field: `true` when amounts count minor units (1280 is 12.80). |
+
+Date-times without an offset, or in UTC, are read in the recipe's
+`utc_offset`. `collection` needs kind `mcp_response` or `cli_response`.
+
+Records are the same when they agree on the collection's `key`; failing
+that, on the recipe's `key_field`. Of several versions the one in the newest
+response is kept, and `v_records.sources` counts the items that hold it.
+
+What does not fit is kept and said. A value of the wrong type leaves its
+field empty and is named in the record's `record_problems`. A mapping that
+cannot work (a field the collection does not have, a required field without
+a path, a path no record has anything at, a collection no pack defines) is
+shown by `sync run`, `process` and `mirrorself schema`, and the sync itself
+still succeeds: the response is in the vault, and `mirrorself process` fills
+the records once the mapping or the pack is right.
+
 ## Safety rules
 
 - **Only the named tool.** A recipe calls exactly one tool; the client calls
@@ -299,7 +365,7 @@ secret is needed here. If a future command needs a token, put it in
 - **Secrets stay sealed.** Tokens are set with `sync secret set` (stdin or an
   environment variable) and stored in `<home>/sync-secrets.json`, each value
   AES-256-GCM-sealed under a key derived from the vault key, bound to its
-  name. `mirrorself.toml` only holds `${secret:<name>}` references; a
+  name. A recipe only holds `${secret:<name>}` references; a
   credential-looking header or environment variable with a literal value is
   rejected. Secrets are only allowed in headers and environment variables,
   never in arguments (other processes can read arguments). HTTP requests go
