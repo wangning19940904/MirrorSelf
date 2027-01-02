@@ -1,6 +1,7 @@
 package app.mirrorself.android.ui
 
 import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
@@ -105,10 +106,10 @@ private fun Analyte(analyte: JsonElement, records: Map<String?, JsonElement>, fo
     Panel(modifier = modifier) {
         PanelTitle(analyte["display"].str ?: printed(points.firstOrNull(), "analyte_name_as_printed"))
         Muted(listOfNotNull(analyte["display_zh"].str, analyte["code"].str).joinToString(" · "))
-        if (analyte["units_differ"].bool) Pill("units differ")
+        if (analyte["units_differ"].bool) Box(Modifier.padding(top = 4.dp)) { Pill("units differ") }
         Divided(points.sortedBy { it["date"].str.orEmpty() }) { point ->
             Column(Modifier.padding(vertical = 8.dp).semantics(mergeDescendants = true) {}) {
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween, itemVerticalAlignment = Alignment.CenterVertically) {
                     Muted(format.date(point["date"].str), Modifier.padding(end = 12.dp))
                     LabValue(point, MaterialTheme.typography.bodyLarge)
                 }

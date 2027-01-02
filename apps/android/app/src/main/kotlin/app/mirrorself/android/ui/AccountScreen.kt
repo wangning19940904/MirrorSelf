@@ -83,7 +83,8 @@ private fun Device(session: JsonElement, enabled: Boolean, onEnd: () -> Unit) {
     var ending by remember { mutableStateOf(false) }
     val name = session["device"].str?.takeIf { it.isNotEmpty() } ?: "Unnamed device"
     Row(Modifier.padding(vertical = 10.dp), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-        Icon(painterResource(R.drawable.ic_device), contentDescription = null, tint = LocalPalette.current.muted)
+        val computer = session["client"].str in setOf("web", "macos")
+        Icon(painterResource(if (computer) R.drawable.ic_computer else R.drawable.ic_device), contentDescription = null, tint = LocalPalette.current.muted)
         Column(Modifier.weight(1f)) {
             Text(name, style = MaterialTheme.typography.bodyLarge)
             Muted(listOfNotNull(CLIENTS[session["client"].str] ?: session["client"].str, session["email"].str).joinToString(" · "))

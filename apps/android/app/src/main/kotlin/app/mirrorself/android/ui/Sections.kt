@@ -227,7 +227,7 @@ fun TimelineScreen(model: TimelineModel) {
 private fun TimelineRow(entry: JsonElement, open: Boolean, onToggle: () -> Unit) {
     val format = LocalFormat.current
     val type = entry["type"].str
-    val time = if (type in DATE_ONLY) "" else format.time(entry["start"].str)
+    val time = if (type in DATE_ONLY) "" else format.timeOn(entry["local_date"].str, entry["start"].str)
     Column(
         Modifier.fillMaxWidth().clickable(role = Role.Button, onClick = onToggle)
             .semantics { stateDescription = if (open) "Details shown" else "Details hidden" }.heightIn(min = 48.dp).padding(vertical = 8.dp),

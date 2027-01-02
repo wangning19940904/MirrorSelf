@@ -80,6 +80,14 @@ class Format(
     /** The time of day on this phone, or nothing if [stamp] has none. */
     fun time(stamp: String?): String = instant(stamp)?.atZone(zone)?.format(formatter(clock)).orEmpty()
 
+    /**
+     * The time of day, if it belongs to [day] on this phone. Something from
+     * another time zone keeps its own date, and this phone's time beside that
+     * date would name a moment that never was.
+     */
+    fun timeOn(day: String?, stamp: String?): String =
+        if (instant(stamp)?.atZone(zone)?.toLocalDate() == parseDay(day)) time(stamp) else ""
+
     fun stamp(stamp: String?): String =
         instant(stamp)?.atZone(zone)?.let { "${it.format(formatter("yMMMd"))}, ${it.format(formatter(clock))}" } ?: stamp ?: "–"
 

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.IntrinsicSize
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.defaultMinSize
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -158,7 +159,8 @@ fun Notes(notes: List<String>) {
 /** A link in the text column: its words line up with the lines around it. */
 @Composable
 fun InlineButton(text: String, color: Color = MaterialTheme.colorScheme.primary, onClick: () -> Unit) {
-    TextButton(onClick = onClick, contentPadding = PaddingValues(vertical = 8.dp)) { Text(text, color = color) }
+    // A minimum of its own, or a short text is centred in the 58 dp of a button.
+    TextButton(onClick = onClick, modifier = Modifier.defaultMinSize(minWidth = 1.dp), contentPadding = PaddingValues(vertical = 8.dp)) { Text(text, color = color) }
 }
 
 enum class Tone { Plain, Good, Warn, Bad }
@@ -184,14 +186,17 @@ fun Pill(text: String, tone: Tone = Tone.Plain) {
     }
 }
 
-/** One choice out of a few, in a row that scrolls where it does not fit. */
+/** One choice out of a few: they wrap, so the current one is always in sight, and many scroll. */
 @Composable
 fun <T> Choices(options: List<Pair<T, String>>, current: T, modifier: Modifier = Modifier, onPick: (T) -> Unit) {
-    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+    val chips = @Composable {
         for ((value, text) in options) {
             FilterChip(selected = value == current, onClick = { if (value != current) onPick(value) }, label = { Text(text, maxLines = 1) })
         }
     }
+    val gap = Arrangement.spacedBy(8.dp)
+    if (options.size <= 4) FlowRow(modifier.fillMaxWidth(), horizontalArrangement = gap) { chips() }
+    else Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = gap) { chips() }
 }
 
 @Composable
@@ -208,7 +213,10 @@ fun StatCard(label: String, value: String, meta: String?, modifier: Modifier = M
             Text(
                 buildAnnotatedString {
                     append(value)
-                    if (unit.isNotEmpty()) withStyle(SpanStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize, color = p.muted)) { append(" $unit") }
+                    if (unit.isNotEmpty()) withStyle(SpanStyle(fontSize = MaterialTheme.typography.bodyMedium.fontSize, color = p.muted)) {
+                        // A unit moves to the next line whole, not at its slash.
+                        append(" ${unit.replace("/", "/\u2060")}")
+                    }
                 },
                 style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.SemiBold,
             )

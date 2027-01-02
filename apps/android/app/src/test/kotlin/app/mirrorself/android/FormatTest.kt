@@ -125,6 +125,14 @@ class FormatTest {
     }
 
     @Test
+    fun `a time is shown only beside the day it belongs to`() {
+        assertEquals("07:30", f.timeOn("2026-11-04", "2026-11-03T23:30:00Z"))
+        // A photo from San Francisco, taken on the evening of the 3rd there.
+        assertEquals("", f.timeOn("2026-10-03", "2026-10-04T02:45:00Z"))
+        assertEquals("", f.timeOn(null, null))
+    }
+
+    @Test
     fun `timeline fields`() {
         val data = parseJson("""{"n":376.04,"s":"text","none":null,"empty":"","who":[{"name":"Ana"},{"display_name":"Bo"},"Cy",3],"stages":{"deep":71.0},"yes":true}""")
         assertEquals("376", f.detail(data["n"]))

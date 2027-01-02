@@ -56,6 +56,7 @@ private fun AddFiles(uploads: Uploads) {
     val documents = rememberLauncherForActivityResult(ActivityResultContracts.OpenMultipleDocuments()) { uploads.send(context, pickedFiles(context, it)) }
     Panel(title = "Add files") {
         Muted("Photos, PDFs, bills and Health exports. They are sent to your home as soon as you have picked them.")
+        Muted("Android takes the place and the file name out of photos added with “Add photos”. “Add files” sends every file exactly as it is.", Modifier.padding(top = 4.dp))
         FlowRow(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             Button(onClick = { photos.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)) }, enabled = !uploads.busy) { Text("Add photos") }
             OutlinedButton(onClick = { documents.launch(arrayOf("*/*")) }, enabled = !uploads.busy) { Text("Add files") }
@@ -96,7 +97,7 @@ private fun FileEntry(file: JsonElement, actions: Actions) {
         Muted(
             listOfNotNull(
                 file["file_name"].str,
-                if (taken != null) "taken ${format.date(taken)} ${format.time(file["event_start"].str)}".trim() else "received ${format.stamp(file["received_at"].str)}",
+                if (taken != null) "taken ${format.date(taken)} ${format.timeOn(taken, file["event_start"].str)}".trim() else "received ${format.stamp(file["received_at"].str)}",
                 file["lat"].num?.let { "at ${format.number(it, 4)}, ${format.number(file["lon"].num, 4)}$place" },
             ).joinToString(" · "),
         )
