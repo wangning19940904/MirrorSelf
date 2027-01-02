@@ -48,6 +48,8 @@ public struct SidebarShell<Footer: View>: View {
     @Environment(Hub.self) private var hub
     @Environment(\.dynamicTypeSize) private var textSize
     @State private var path: [Route] = []
+    /// The width next to the sidebar.
+    @State private var width: CGFloat = .infinity
     private let footer: Footer
     private let openConsole: (() -> Void)?
 
@@ -74,8 +76,16 @@ public struct SidebarShell<Footer: View>: View {
             }
         } detail: {
             NavigationStack(path: $path) {
-                SectionView(section: hub.section)
-                    .id(hub.section)
+                ZStack {
+                    // Takes the width there is; a section could want more.
+                    Color.clear.onGeometryChange(for: CGFloat.self) { $0.size.width } action: { width = $0 }
+                    SectionView(section: hub.section).id(hub.section)
+                }
+                    #if os(iOS)
+                    // The controls above a wide section take the place of a
+                    // large title.
+                    .navigationBarTitleDisplayMode(narrow ? .automatic : .inline)
+                    #endif
                     .navigationDestination(for: Route.self) { RouteView(route: $0) }
                     .toolbar {
                         ToolbarItemGroup(placement: .primaryAction) {
@@ -89,10 +99,21 @@ public struct SidebarShell<Footer: View>: View {
                     }
             }
         }
-        // Very large text leaves no room for columns, however wide the window.
-        .environment(\.narrow, textSize.isAccessibilitySize)
+        .environment(\.narrow, narrow)
         .onChange(of: hub.section) { path = [] }
         .originals(hub)
+    }
+}
+
+extension SidebarShell {
+    /// An iPad's sidebar leaves a phone's width in some windows, and very
+    /// large text leaves no room for columns in any.
+    private var narrow: Bool {
+        #if os(macOS)
+        textSize.isAccessibilitySize || width < 600
+        #else
+        textSize.isAccessibilitySize || width < 760
+        #endif
     }
 }
 
