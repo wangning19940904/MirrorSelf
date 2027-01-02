@@ -74,7 +74,9 @@ public struct SidebarShell<Footer: View>: View {
                 footer
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .padding(12)
+                    #if os(iOS)
                     .background(.bar)
+                    #endif
             }
         } detail: {
             NavigationStack(path: $path) {
