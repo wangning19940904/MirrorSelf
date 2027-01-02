@@ -1,6 +1,7 @@
 # Plan: Google sign-in and apps for Mac, iPhone and Android
 
-Status: agreed on 2027-01-02. This page is the contract between the three
+Status: all three parts are built (2027-01-02), each on its own branch; not yet
+merged or tried with the real Google. This page is the contract between the three
 workstreams that build it (server, Apple, Android). It replaces the line in
 `docs/extension-plan.md` that pauses the macOS app.
 
@@ -71,10 +72,13 @@ Error codes: `cancelled`, `not_allowed` (the account is not in
 ### `POST /v1/auth/token` (no authentication)
 
 `{"code": "…", "verifier": "…"}`. The verifier is 43 to 128 characters of
-`[A-Za-z0-9._~-]`. A code works once and for two minutes.
+`[A-Za-z0-9._~-]`. A code works once and for two minutes. The way from
+`/auth/google/start` to the callback may take ten minutes; after that the
+browser shows that the sign-in has expired, and no code comes back.
 
 200: `{"token": "mss_…", "session_id": "…", "email": "…", "device": "…", "expires_at": "<RFC 3339>"}`
-400 `invalid_code`, 429 with `Retry-After`.
+400 `invalid_code`, 403 `not_allowed` (the account lost access in the
+meantime), 429 with `Retry-After`.
 
 ### Sessions
 
@@ -111,6 +115,8 @@ allowed_emails = ["you@example.com"]  # exact addresses, case ignored
   can propose a recipe.
 - `mirrorself auth sessions` lists sessions, `mirrorself auth revoke <id>`
   and `--all` end them. A running `serve` obeys at the next request.
+- `serve` reads all of this once, when it starts. A change, such as an address
+  taken off `allowed_emails`, counts from the next start.
 - The redirect address is `<public_url>/auth/google/callback` for a request
   to the public host name, and the loopback address the request named
   otherwise. Nothing else in a request influences it.
