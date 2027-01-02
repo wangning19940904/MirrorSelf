@@ -40,12 +40,6 @@ struct AccountView: View {
             }
             .formStyle(.grouped)
         }
-        .confirmationDialog("End this session?", isPresented: Binding(get: { ending != nil }, set: { if !$0 { ending = nil } }),
-                            titleVisibility: .visible, presenting: ending) { s in
-            Button("End session", role: .destructive) { end(s) }
-        } message: { s in
-            Text("\(s.deviceName) has to sign in again." as String)
-        }
     }
 
     // MARK: this device
@@ -88,6 +82,13 @@ struct AccountView: View {
                             .font(.footnote).foregroundStyle(.secondary)
                         Button("End session", role: .destructive) { ending = s }
                             .buttonStyle(.borderless)
+                            .confirmationDialog(Text("End the session of \(s.deviceName)?" as String),
+                                                isPresented: Binding(get: { ending?.id == s.id }, set: { if !$0 { ending = nil } }),
+                                                titleVisibility: .visible) {
+                                Button("End session", role: .destructive) { end(s) }
+                            } message: {
+                                Text("It has to sign in again.")
+                            }
                             .padding(.top, 2)
                             .accessibilityLabel(Text("End session of \(s.deviceName)" as String))
                     }
@@ -95,7 +96,7 @@ struct AccountView: View {
             } header: {
                 Text("Other signed-in devices")
             } footer: {
-                Text("A session ends by itself after 30 days without use.")
+                Text("A session that is not used ends by itself.")
             }
         }
     }

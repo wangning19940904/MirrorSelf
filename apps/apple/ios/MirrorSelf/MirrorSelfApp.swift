@@ -55,10 +55,10 @@ struct RootView: View {
                     }
                 }
                 .environment(\.account, AccountContext(remote: model.remote))
+                .coveredWhenAway()
             case .signIn:
                 SignInView(model.remote)
             }
         }
-        .coveredWhenAway()
     }
 }

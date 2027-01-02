@@ -2,7 +2,7 @@
 // What the MirrorSelf apps for Mac, iPhone and iPad share.
 //
 // MirrorSelfKit: addresses, sign-in, the REST client, the Keychain, JSON and
-// formatting. No user interface, so `swift test` covers it.
+// formatting. No user interface.
 // MirrorSelfUI: the sections and the sign-in and account screens.
 //
 // Nothing here depends on code from anybody else.
@@ -17,6 +17,6 @@ let package = Package(
     targets: [
         .target(name: "MirrorSelfKit"),
         .target(name: "MirrorSelfUI", dependencies: ["MirrorSelfKit"]),
-        .testTarget(name: "MirrorSelfKitTests", dependencies: ["MirrorSelfKit"]),
+        .testTarget(name: "MirrorSelfKitTests", dependencies: ["MirrorSelfKit", "MirrorSelfUI"]),
     ]
 )

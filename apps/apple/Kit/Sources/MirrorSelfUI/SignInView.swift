@@ -102,6 +102,7 @@ public struct SignInView<Other: View>: View {
             Spacer()
             LinkButton("Change") {
                 self.found = nil
+                remote.message = nil
                 error = nil
                 token = ""
                 focus = .address
@@ -156,7 +157,6 @@ public struct SignInView<Other: View>: View {
         defer { busy = false }
         do {
             try await f()
-            remote.message = nil
         } catch is CancellationError {
         } catch {
             self.error = error.localizedDescription
