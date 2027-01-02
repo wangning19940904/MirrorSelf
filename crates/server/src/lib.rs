@@ -5,6 +5,7 @@
 //! flow; `console` the web console.
 
 pub mod console;
+mod front;
 pub mod mcp;
 mod propose;
 pub mod rest;

@@ -103,8 +103,9 @@ Use LAN access on a network you trust, such as your home Wi-Fi. For anything
 else (a shared office, a café, access from outside the house), do not open
 `lan_addr` to that network. Instead, reach the hub through a tailnet (for
 example Tailscale, with `lan_addr` set to the tailnet address) or put a
-TLS-terminating reverse proxy in front of it. TLS, tunnels and remote access
-are not part of MirrorSelf itself.
+TLS-terminating reverse proxy in front of it
+([public-access.md](public-access.md)). TLS and tunnels are not part of
+MirrorSelf itself.
 
 Every pairing and upload is written to the audit log (`mirrorself audit`):
 

@@ -3,7 +3,8 @@
 //! The page, its script and its stylesheet are static and hold no data. The
 //! script signs in with the API token and reads everything through the same
 //! `/v1` routes (and so the same audited tools) as any other client. The
-//! console is served on the loopback router only, never on the LAN upload
+//! console is served on the loopback router only (which a tunnel or reverse
+//! proxy may forward to, see [`crate::front`]), never on the LAN upload
 //! listener.
 
 use axum::http::{header, HeaderValue};

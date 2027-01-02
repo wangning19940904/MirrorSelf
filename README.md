@@ -138,6 +138,10 @@ Sign in with the token in `~/.mirrorself/api.token`
 (`pbcopy < ~/.mirrorself/api.token`). It reads through the REST API, so its
 reads appear in the audit log. See [docs/apps.md](docs/apps.md).
 
+To open it from anywhere, put a tunnel and a sign-in in front of it on the
+same machine: [docs/public-access.md](docs/public-access.md), with service
+files for a Linux server in `deploy/vps/`.
+
 ## Connect an agent
 
 An agent connects through MCP or through the command line. Both give it the

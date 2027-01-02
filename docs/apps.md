@@ -12,7 +12,7 @@ the audit log, and it adds no new way in.
 | Money | Counted spend, daily spend, categories, merchants, every transaction | `transactions`, `metrics/ms:spend/series` |
 | Labs | Reports and imaging studies with what was recognised about them, and each analyte across reports with each report's own printed range, flag and panel | `documents`, `labs`, `labs/compare` |
 | Review | Extracted lab values held back, with confirm, edit and reject | `review`, `POST review/{id}` |
-| Files | Documents, notes and photos with the text and place read from them | `items?include_text=true` |
+| Files | Documents, notes and photos with the text and place read from them; adds files | `items?include_text=true`, `POST upload` |
 | Search | Full-text search | `search` |
 | Audit log | Who read what | `audit` |
 
@@ -24,7 +24,8 @@ standard deviations). Lab values are never rounded.
 
 Served by `mirrorself serve` next to the REST API, at
 `http://127.0.0.1:12500/`. Keep that address on loopback (`serve` warns about
-any other); the LAN upload listener does not serve the console. The page, `console.js` and
+any other); to reach it from elsewhere, see
+[public-access.md](public-access.md). The LAN upload listener does not serve the console. The page, `console.js` and
 `console.css` are static and contain no data. The script asks for the API
 token, keeps it in session storage (local storage only if "Remember on this
 browser" is ticked), and sends it as a bearer token.

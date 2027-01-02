@@ -10,11 +10,11 @@
 //! checkup report is filed as one by the pipeline; the response says so.
 
 use std::collections::{HashMap, VecDeque};
-use std::net::{IpAddr, SocketAddr};
+use std::net::IpAddr;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use axum::extract::{ConnectInfo, Query, Request, State};
+use axum::extract::{Query, Request, State};
 use axum::http::{header, HeaderMap, HeaderValue, StatusCode};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -28,6 +28,7 @@ use mirrorself_core::App;
 use serde::Deserialize;
 use serde_json::{json, Value};
 
+use crate::front::Visitor;
 use crate::rest::constant_time_eq;
 
 /// The upload page: one self-contained HTML file, no external requests.
@@ -297,7 +298,7 @@ enum Credential {
 impl Credential {
     fn audit_identity(&self, peer: Option<IpAddr>) -> (&'static str, String) {
         match self {
-            Credential::ApiToken => (crate::rest::ACTOR, crate::rest::CLIENT.to_string()),
+            Credential::ApiToken => (crate::rest::ACTOR, crate::front::client_id(crate::rest::CLIENT)),
             Credential::Session(label) => (SESSION_ACTOR, with_peer(format!("session-{label}"), peer)),
         }
     }
@@ -319,7 +320,7 @@ pub(crate) fn bearer(headers: &HeaderMap) -> Option<&str> {
 }
 
 fn peer(req: &Request) -> Option<IpAddr> {
-    req.extensions().get::<ConnectInfo<SocketAddr>>().map(|c| c.0.ip())
+    req.extensions().get::<Visitor>().and_then(|v| v.0)
 }
 
 /// A JSON error with a stable machine-readable `code` for the page.

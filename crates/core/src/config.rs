@@ -176,6 +176,15 @@ pub struct ServerConfig {
     /// `addr`). Absent by default, which keeps the hub loopback-only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lan_addr: Option<String>,
+    /// The `https://` address this home is reached at from outside, when a
+    /// tunnel or reverse proxy on this machine forwards to `addr`
+    /// (docs/public-access.md). Absent by default.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub public_url: Option<String>,
+    /// The request header in which that proxy names the visitor's address
+    /// (`cf-connecting-ip` for Cloudflare), for the audit log.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub client_ip_header: Option<String>,
     /// Largest file `POST /v1/upload` accepts, in bytes.
     #[serde(default = "default_upload_max_bytes")]
     pub upload_max_bytes: u64,
@@ -189,6 +198,8 @@ impl Default for ServerConfig {
         Self {
             addr: default_addr(),
             lan_addr: None,
+            public_url: None,
+            client_ip_header: None,
             upload_max_bytes: default_upload_max_bytes(),
             upload_session_minutes: default_upload_session_minutes(),
         }

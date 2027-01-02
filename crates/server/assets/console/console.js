@@ -64,6 +64,10 @@ let token = null;
 
 class Unauthorized extends Error {}
 
+// Behind a sign-in page (docs/public-access.md), an expired sign-in turns a
+// request into a redirect the content security policy stops.
+const UNREACHABLE = 'Could not reach MirrorSelf. Reload the page; if it opens with a sign-in page, sign in again.';
+
 async function api(path, opts = {}) {
   const headers = { Authorization: `Bearer ${token}` };
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
@@ -71,7 +75,7 @@ async function api(path, opts = {}) {
     method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'),
     headers,
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
-  });
+  }).catch(() => { throw new Error(UNREACHABLE); });
   if (res.status === 401) {
     signOut('The token was not accepted. Sign in again.');
     throw new Unauthorized('unauthorized');
@@ -79,6 +83,29 @@ async function api(path, opts = {}) {
   const data = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(data.error || `${res.status} ${res.statusText}`);
   return data;
+}
+
+/** Sends one file to be stored and processed, like `mirrorself import auto`. */
+async function sendFile(file) {
+  const res = await fetch('/v1/upload', {
+    method: 'POST',
+    headers: {
+      Authorization: `Bearer ${token}`,
+      'Content-Type': 'application/octet-stream',
+      'X-File-Name': encodeURIComponent(file.name || 'file'),
+    },
+    body: file,
+  }).catch(() => { throw new Error(UNREACHABLE); });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || (res.status === 413 ? 'the file is too large to send this way' : `${res.status} ${res.statusText}`));
+  const r = data.recognition;
+  const parts = [data.created ? 'stored' : 'already here'];
+  if (r && r.recognised === true) {
+    parts.push(r.as === 'imaging_study' ? 'an imaging study' : `a checkup report with ${Number(r.results) || 0} values`);
+    if (r.as !== 'imaging_study' && Number(r.pending_review)) parts.push(`${Number(r.pending_review)} more to review`);
+  }
+  const problem = (data.errors || [])[0];
+  return { text: parts.join(', ') + (problem ? `; processing reported: ${problem.error || problem.status}` : ''), ok: !problem };
 }
 
 async function downloadRaw(rawId, fallbackName) {
@@ -746,10 +773,36 @@ views.review = async () => {
   ];
 };
 
+// What became of the files sent since the page was opened, newest first.
+const sent = [];
+
+function addFiles() {
+  const list = h('ul', { class: 'sent', role: 'status' });
+  const draw = () => list.replaceChildren(...sent.map((s) => h('li', { class: s.ok === false ? 'bad' : null, text: `${s.name}: ${s.text}` })));
+  const input = h('input', { type: 'file', multiple: true, hidden: true, 'aria-label': 'Files to add' });
+  const button = h('button', { type: 'button', text: 'Add files', onclick: () => input.click() });
+  input.addEventListener('change', async () => {
+    const files = [...input.files];
+    button.disabled = true;
+    for (const file of files) {
+      const entry = { name: file.name, text: 'sending…' };
+      sent.unshift(entry);
+      draw();
+      try { Object.assign(entry, await sendFile(file)); } catch (e) { Object.assign(entry, { text: e.message, ok: false }); }
+      draw();
+    }
+    refreshBadge();
+    if (button.isConnected) route();
+  });
+  draw();
+  return h('div', { class: 'toolbar' }, button, h('span', { class: 'muted', text: 'Photos, PDFs, bills and Health exports.' }), input, list);
+}
+
 views.files = async () => {
   const d = await api('items?include_text=true&limit=100');
   return [
     pageHead('Files', 'Documents, notes and photos, with what was read from each file.'),
+    addFiles(),
     h('section', { class: 'panel' }, d.items.length ? d.items.map((it) => h('div', { class: 'file' },
       h('div', null,
         h('h2', { text: it.title || it.file_name || it.id }),
@@ -884,7 +937,8 @@ document.addEventListener('DOMContentLoaded', () => {
     if (!res || !res.ok) {
       $('#signin-error').textContent = res && res.status === 403
         ? 'That credential can only upload files. Use the API token.'
-        : res ? 'That token was not accepted.' : 'Could not reach the MirrorSelf server.';
+        : res && res.status === 429 ? 'Too many wrong tokens. Wait a minute, then try again.'
+          : res ? 'That token was not accepted.' : UNREACHABLE;
       return;
     }
     token = candidate;

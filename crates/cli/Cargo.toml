@@ -19,5 +19,8 @@ chrono.workspace = true
 clap.workspace = true
 tokio.workspace = true
 
+[features]
+vendored-openssl = ["mirrorself-core/vendored-openssl"]
+
 [dev-dependencies]
 tempfile.workspace = true

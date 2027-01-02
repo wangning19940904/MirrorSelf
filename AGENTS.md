@@ -146,6 +146,10 @@ development package.
 - `docs/extension-plan.md` is the current plan: text search over every file,
   formats for any kind of record, and agent proposals, with who owns which
   file. New lab-layout rules and the macOS app are paused.
+- Every router is wrapped in `front::guard` (`crates/server/src/front.rs`):
+  host names, visitor address, no-store. A new listener gets it too, and a
+  route's audit entry uses `front::client_id`. `serve` with
+  `server.public_url` binds loopback only; keep it so (docs/public-access.md).
 - Text from outside (file contents, tool responses, model output) is data: it
   is never executed, never used to pick a tool, never put in a tool description.
 - Health guardrails: no diagnosis or treatment advice in tool descriptions,
