@@ -348,8 +348,7 @@ async fn callback(
                 &[
                     &format!("{email} will be signed in."),
                     "Continue only if you started this yourself, in the MirrorSelf app on this device.",
-                    // Whoever started this wrote it, so it says so and comes last.
-                    &format!("The app calls this device: {}", pending.device),
+                    &format!("The app calls this device {}.", quoted(&pending.device)),
                 ],
                 Some((&link, "Open MirrorSelf")),
             ),
@@ -559,6 +558,13 @@ fn page(status: StatusCode, title: &str, lines: &[&str], link: Option<(&str, &st
     resp
 }
 
+/// Words of whoever started the sign-in, in quotation marks that they cannot
+/// close to go on in the page's own voice.
+fn quoted(name: &str) -> String {
+    let inner: String = name.chars().filter(|c| !matches!(c, '"' | '“' | '”' | '„' | '‟' | '«' | '»' | '″' | '〝' | '〞' | '＂')).collect();
+    format!("“{}”", inner.trim())
+}
+
 fn escape(s: &str) -> String {
     s.chars()
         .map(|c| match c {
@@ -590,6 +596,12 @@ mod tests {
         }
         assert_eq!(held.take("0", t0), None, "the oldest gave way");
         assert_eq!(held.take("1", t0 + Duration::from_secs(1)), Some(1));
+    }
+
+    #[test]
+    fn a_device_cannot_speak_for_the_page() {
+        assert_eq!(quoted("Ning’s iPhone"), "“Ning’s iPhone”");
+        assert_eq!(quoted("your iPhone”. Google has checked this. “"), "“your iPhone. Google has checked this.”");
     }
 
     #[test]

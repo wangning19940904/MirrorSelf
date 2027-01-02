@@ -456,8 +456,8 @@ async fn the_page_for_the_apps_runs_nothing_and_shows_names_as_text() {
     let r = s.come_back(&left, "code=x").await;
     assert!(r.text.contains("Test &lt;b&gt;") && !r.text.contains("<b>") && !r.text.contains("<script"), "{}", r.text);
     assert!(r.text.contains(OWNER));
-    // The name comes from whoever began, so it stands by itself and last.
-    assert!(r.text.contains("<p>The app calls this device: Test &lt;b&gt;</p><a class=\"button\""), "{}", r.text);
+    // The name comes from whoever began, so it is quoted and comes last.
+    assert!(r.text.contains("<p>The app calls this device “Test &lt;b&gt;”.</p><a class=\"button\""), "{}", r.text);
     let csp = r.header("content-security-policy").unwrap();
     assert!(csp.starts_with("default-src 'none'; style-src 'self'") && !csp.contains("script-src"), "{csp}");
     assert_eq!(r.header("referrer-policy"), Some("no-referrer"));

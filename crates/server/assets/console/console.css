@@ -95,6 +95,7 @@ input[type=text], input[type=password], input[type=search], input[type=number], 
 }
 input:focus, select:focus, button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
 button { background: var(--accent); color: #fff; border: 0; border-radius: 8px; padding: 7px 14px; cursor: pointer; font-weight: 600; }
+td button { white-space: nowrap; }
 button.secondary { background: var(--panel); color: var(--ink); border: 1px solid var(--line); }
 button.danger { background: var(--panel); color: var(--bad); border: 1px solid var(--line); }
 button.link { background: none; color: var(--muted); padding: 0; font-weight: 500; }

@@ -71,7 +71,8 @@ class Unauthorized extends Error {}
 const UNREACHABLE = 'Could not reach MirrorSelf. Reload the page; if it opens with a sign-in page, sign in again.';
 
 async function api(path, opts = {}) {
-  const headers = { Authorization: `Bearer ${token}` };
+  const used = token;
+  const headers = { Authorization: `Bearer ${used}` };
   if (opts.body !== undefined) headers['Content-Type'] = 'application/json';
   const res = await fetch(`/v1/${path}`, {
     method: opts.method || (opts.body !== undefined ? 'POST' : 'GET'),
@@ -79,7 +80,9 @@ async function api(path, opts = {}) {
     body: opts.body !== undefined ? JSON.stringify(opts.body) : undefined,
   }).catch(() => { throw new Error(UNREACHABLE); });
   if (res.status === 401) {
-    signOut(isSession(token) ? 'Your session has ended. Sign in again.' : 'The token was not accepted. Sign in again.');
+    // Of several requests that fail together the first signs out; and a late
+    // answer about an old token says nothing of a new one.
+    if (used === token) signOut(isSession(used) ? 'Your session has ended. Sign in again.' : 'The token was not accepted. Sign in again.');
     throw new Unauthorized('unauthorized');
   }
   const data = await res.json().catch(() => ({}));
