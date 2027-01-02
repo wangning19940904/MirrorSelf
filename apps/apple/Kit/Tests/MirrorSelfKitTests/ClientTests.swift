@@ -90,6 +90,9 @@ final class ClientTests: XCTestCase {
         let used = try StubServer { _ in .init(status: 400, body: #"{"error":"no","code":"invalid_code"}"#) }
         let e = await error { try await APIClient.redeem("c0de", for: SignInAttempt(home: used.home)) }
         XCTAssertEqual(e as? SignInError, .invalidCode)
+        let lost = try StubServer { _ in .init(status: 403, body: #"{"error":"no","code":"not_allowed"}"#) }
+        let gone = await error { try await APIClient.redeem("c0de", for: SignInAttempt(home: lost.home)) }
+        XCTAssertEqual(gone as? SignInError, .notAllowed)
         let busy = try StubServer { _ in .init(status: 429, headers: ["Retry-After": "30"]) }
         let wait = await error { try await APIClient.redeem("c0de", for: SignInAttempt(home: busy.home)) }
         XCTAssertEqual(wait as? APIError, .tooMany(30))

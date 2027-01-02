@@ -98,8 +98,9 @@ extension APIClient {
         do {
             return try NewSession(await APIClient(home: attempt.home, token: nil, session: session)
                 .post("auth", "token", body: ["code": code, "verifier": attempt.verifier]))
-        } catch APIError.refused(_, let code?, _) where code == "invalid_code" {
-            throw SignInError.invalidCode
+        } catch APIError.refused(_, let code?, _) where ["invalid_code", "not_allowed"].contains(code) {
+            // not_allowed: the account lost access after Google's page.
+            throw SignInError(code: code)
         }
     }
 
